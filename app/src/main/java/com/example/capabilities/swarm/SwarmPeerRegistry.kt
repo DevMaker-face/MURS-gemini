@@ -62,6 +62,7 @@ class SwarmPeerRegistry(
         port: Int? = null,
         bluetoothAddress: String? = null,
         relayUrl: String? = null,
+        remoteUid: String? = null,
     ): SwarmPeerUpsert {
         try {
             SwarmHandshake.validateCard(card)
@@ -72,6 +73,7 @@ class SwarmPeerRegistry(
         val cleanPort = port?.takeIf { it in 1..65535 }
         val cleanBt = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() && it.length <= 32 }
         val cleanRelay = relayUrl?.trim()?.takeIf { it.isNotEmpty() && it.length <= 256 }
+        val cleanUid = remoteUid?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 }
         return synchronized(lock) {
             val now = clockMs()
             val current = _records.value
@@ -86,6 +88,7 @@ class SwarmPeerRegistry(
                     lastPort = cleanPort,
                     lastBluetoothAddress = cleanBt,
                     lastRelayUrl = cleanRelay,
+                    lastRemoteUid = cleanUid,
                 )
                 val next = current + record
                 commit(next)
@@ -97,19 +100,36 @@ class SwarmPeerRegistry(
                 ) {
                     SwarmPeerUpsert.IdentityChanged(existing, card.fingerprint)
                 } else {
-                    val updated = existing.copy(
-                        // Mismo material de claves: se acepta el nombre público actualizado.
-                        card = card,
-                        lastSeenAtMs = maxOf(existing.lastSeenAtMs, now),
-                        lastHost = cleanHost ?: existing.lastHost,
-                        lastPort = cleanPort ?: existing.lastPort,
-                        lastBluetoothAddress = cleanBt ?: existing.lastBluetoothAddress,
-                        lastRelayUrl = cleanRelay ?: existing.lastRelayUrl,
-                    )
-                    if (updated != existing) {
-                        commit(current.map { if (it.card.peerId.equals(card.peerId, ignoreCase = true)) updated else it })
+                    val nextHost = cleanHost ?: existing.lastHost
+                    val nextPort = cleanPort ?: existing.lastPort
+                    val nextBt = cleanBt ?: existing.lastBluetoothAddress
+                    val nextRelay = cleanRelay ?: existing.lastRelayUrl
+                    val nextUid = cleanUid ?: existing.lastRemoteUid
+                    val metadataChanged = existing.card != card ||
+                        existing.lastHost != nextHost ||
+                        existing.lastPort != nextPort ||
+                        existing.lastBluetoothAddress != nextBt ||
+                        existing.lastRelayUrl != nextRelay ||
+                        existing.lastRemoteUid != nextUid
+                    val seenStale = now - existing.lastSeenAtMs >= 60_000L
+                    if (!metadataChanged && !seenStale) {
+                        SwarmPeerUpsert.Known(existing)
+                    } else {
+                        val updated = existing.copy(
+                            // Mismo material de claves: se acepta el nombre público actualizado.
+                            card = card,
+                            lastSeenAtMs = if (seenStale) maxOf(existing.lastSeenAtMs, now) else existing.lastSeenAtMs,
+                            lastHost = nextHost,
+                            lastPort = nextPort,
+                            lastBluetoothAddress = nextBt,
+                            lastRelayUrl = nextRelay,
+                            lastRemoteUid = nextUid,
+                        )
+                        if (updated != existing) {
+                            commit(current.map { if (it.card.peerId.equals(card.peerId, ignoreCase = true)) updated else it })
+                        }
+                        SwarmPeerUpsert.Known(updated)
                     }
-                    SwarmPeerUpsert.Known(updated)
                 }
             }
         }

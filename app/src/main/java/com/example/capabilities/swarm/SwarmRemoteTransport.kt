@@ -85,6 +85,10 @@ data class SwarmInviteCardPayload(
     val v: Int = SWARM_PROTOCOL_VERSION,
     val card: SwarmPeerCard,
     val relayUrl: String = SWARM_DEFAULT_RELAY_URL,
+    val firebaseUid: String? = null,
+    val mqttHost: String? = null,
+    val mqttPort: Int? = null,
+    val mqttPrefix: String? = null,
 )
 
 /**
@@ -98,7 +102,14 @@ object SwarmInviteCardCodec {
         explicitNulls = false
     }
 
-    fun encode(card: SwarmPeerCard, relayUrl: String = SWARM_DEFAULT_RELAY_URL): String {
+    fun encode(
+        card: SwarmPeerCard,
+        relayUrl: String = SWARM_DEFAULT_RELAY_URL,
+        firebaseUid: String? = null,
+        mqttHost: String? = null,
+        mqttPort: Int? = null,
+        mqttPrefix: String? = null,
+    ): String {
         SwarmHandshake.validateCard(card)
         val cleanRelay = RemoteTopicDirectory.normalizeRelayUrl(relayUrl)
             ?: throw SwarmProtocolException("URL de relay inválida (debe ser https://)")
@@ -106,6 +117,10 @@ object SwarmInviteCardCodec {
             v = SWARM_PROTOCOL_VERSION,
             card = card,
             relayUrl = cleanRelay,
+            firebaseUid = firebaseUid?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 },
+            mqttHost = mqttHost?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 },
+            mqttPort = mqttPort?.takeIf { it in 1..65535 },
+            mqttPrefix = mqttPrefix?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 },
         )
         val raw = json.encodeToString(payload).toByteArray(Charsets.UTF_8)
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(raw)
@@ -136,7 +151,10 @@ object SwarmInviteCardCodec {
         SwarmHandshake.validateCard(payload.card)
         val validRelay = RemoteTopicDirectory.normalizeRelayUrl(payload.relayUrl)
             ?: throw SwarmProtocolException("La tarjeta contiene una URL de relay inválida")
-        return payload.copy(relayUrl = validRelay)
+        return payload.copy(
+            relayUrl = validRelay,
+            firebaseUid = payload.firebaseUid?.trim()?.takeIf { it.isNotEmpty() && it.length <= 128 },
+        )
     }
 }
 
@@ -282,6 +300,9 @@ class RelaySwarmStreamLink(
 
     private val seqCounter = AtomicInteger(0)
     private val inboundQueue = LinkedBlockingQueue<ByteArray>(256)
+    private val inboundOrderLock = Any()
+    private val pendingInboundFrames = java.util.TreeMap<Int, ByteArray>()
+    private var nextExpectedSeq = 1
     private val eofSentinel = ByteArray(0)
     private val timeoutJob = AtomicReference<Job?>(null)
 
@@ -376,6 +397,35 @@ class RelaySwarmStreamLink(
     fun deliverInboundBytes(frameBytes: ByteArray) {
         if (closed.get() || frameBytes.isEmpty()) return
         inboundQueue.offer(frameBytes)
+    }
+
+    /**
+     * Entrega un frame completo respetando el número de secuencia `seq` (1, 2, 3…)
+     * para evitar fallos de handshake cuando Firestore/MQTT/HTTP entregan en paralelo.
+     */
+    fun deliverInboundFrame(seq: Int, frameBytes: ByteArray) {
+        if (closed.get() || frameBytes.isEmpty()) return
+        if (seq <= 0) {
+            deliverInboundBytes(frameBytes)
+            return
+        }
+        synchronized(inboundOrderLock) {
+            if (seq < nextExpectedSeq) return
+            if (seq == nextExpectedSeq) {
+                inboundQueue.offer(frameBytes)
+                nextExpectedSeq++
+                while (true) {
+                    val queued = pendingInboundFrames.remove(nextExpectedSeq) ?: break
+                    inboundQueue.offer(queued)
+                    nextExpectedSeq++
+                }
+            } else {
+                // Evita crecer sin cota si un paquete previo nunca llegó.
+                if (pendingInboundFrames.size < 64) {
+                    pendingInboundFrames[seq] = frameBytes
+                }
+            }
+        }
     }
 
     override fun setTimeout(timeoutMs: Int) {
@@ -660,7 +710,7 @@ class SwarmRemoteTransport(
 
         val existing = linksBySid[packet.sid]
         if (existing != null) {
-            existing.deliverInboundBytes(fullFrame)
+            existing.deliverInboundFrame(packet.seq, fullFrame)
             return
         }
 
@@ -675,7 +725,7 @@ class SwarmRemoteTransport(
             targetRelay = peerRelay,
             targetTopic = peerTopic,
         )
-        responderLink.deliverInboundBytes(fullFrame)
+        responderLink.deliverInboundFrame(packet.seq, fullFrame)
 
         scope.launch {
             var conn: SwarmConnection? = null

@@ -1,6 +1,7 @@
 node_modules/
 .env
 *.log
+*-debug.log
 __pycache__/
 *.pyc
 # Ancladas a la raíz: sin el "/" inicial estas reglas se comían también

@@ -11,6 +11,22 @@ const val SWARM_DISCOVERY_LABEL = "LAN / WiFi · Bluetooth · Remoto"
 const val SWARM_UDP_PORT = 47821
 const val SWARM_DEFAULT_RELAY_URL = "https://ntfy.sh"
 const val SWARM_REMOTE_HANDSHAKE_TIMEOUT_MS = 14_000
+const val SWARM_DEFAULT_MQTT_HOST = "broker.emqx.io"
+const val SWARM_DEFAULT_MQTT_PORT = 8883
+const val SWARM_DEFAULT_MQTT_TOPIC_PREFIX = "mur-swarm/v1"
+
+/** Proveedor seleccionado para comunicación a distancia fuera de la LAN. */
+@Serializable
+enum class SwarmRemoteProvider(val id: String, val labelEs: String) {
+    FIREBASE("firebase", "Firebase"),
+    MQTT("mqtt", "MQTT"),
+    HTTPS_RELAY("https", "HTTPS Relay");
+
+    companion object {
+        fun fromId(raw: String?): SwarmRemoteProvider =
+            entries.firstOrNull { it.id.equals(raw?.trim(), ignoreCase = true) } ?: FIREBASE
+    }
+}
 
 /** Transporte físico/lógico usado para conectar dos MUR. */
 @Serializable
@@ -71,6 +87,7 @@ data class SwarmPeerRecord(
     val revokedAtMs: Long? = null,
     val lastBluetoothAddress: String? = null,
     val lastRelayUrl: String? = null,
+    val lastRemoteUid: String? = null,
 ) {
     val publicName: String get() = alias?.takeIf { it.isNotBlank() } ?: card.displayName
 }
@@ -187,6 +204,7 @@ data class SwarmPeerView(
     val transportKind: SwarmTransportKind? = null,
     val lastBluetoothAddress: String? = null,
     val lastRelayUrl: String? = null,
+    val lastRemoteUid: String? = null,
 ) {
     val statusLabel: String
         get() = when {
@@ -222,8 +240,17 @@ data class SwarmRuntimeState(
     val bluetoothStatus: String = "",
     val remoteEnabled: Boolean = false,
     val remoteConnected: Boolean = false,
+    val remoteProvider: SwarmRemoteProvider = SwarmRemoteProvider.FIREBASE,
     val remoteRelayUrl: String = SWARM_DEFAULT_RELAY_URL,
     val remoteStatus: String = "",
+    val remoteAuthSignedIn: Boolean = false,
+    val remoteAuthUid: String = "",
+    val remoteAuthLabel: String = "",
+    val mqttHost: String = SWARM_DEFAULT_MQTT_HOST,
+    val mqttPort: Int = SWARM_DEFAULT_MQTT_PORT,
+    val mqttTls: Boolean = true,
+    val mqttUsername: String = "",
+    val mqttTopicPrefix: String = SWARM_DEFAULT_MQTT_TOPIC_PREFIX,
 ) {
     val pendingCount: Int get() = peers.count { it.status == SwarmPeerStatus.PENDING && !it.blocked }
     val onlineCount: Int get() = peers.count { it.online && !it.blocked }

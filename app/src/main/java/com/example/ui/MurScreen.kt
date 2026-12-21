@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -400,7 +401,9 @@ fun MurScreen(
             visible = !state.tvMode && !state.presentationMode,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(2f),
         ) {
             TopBar(
                 status = state.status,
@@ -523,6 +526,7 @@ fun MurScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .zIndex(4f)
                 .statusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
@@ -602,7 +606,7 @@ fun MurScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = 10.dp, start = 12.dp, end = 12.dp),
+                    .padding(top = 74.dp, start = 12.dp, end = 12.dp),
             )
         }
 
@@ -695,7 +699,9 @@ fun MurScreen(
             onToggleStudioSensors = viewModel::toggleStudioSensors,
             onToggleTvMode = viewModel::toggleTvMode,
             onReset = viewModel::resetSession,
-            modifier = Modifier.align(if (isSideDrawer) Alignment.CenterEnd else Alignment.BottomCenter),
+            modifier = Modifier
+                .align(if (isSideDrawer) Alignment.CenterEnd else Alignment.BottomCenter)
+                .zIndex(3f),
         )
 
         // Compact live browser docked at bottom only when user manually expands it
@@ -967,7 +973,27 @@ fun MurScreen(
                     viewModel.setSwarmBluetoothEnabled(false)
                 }
             },
-            onToggleRemote = viewModel::setSwarmRemoteEnabled,
+            onToggleRemote = { enabled ->
+                viewModel.setSwarmRemoteEnabled(enabled)
+                if (enabled &&
+                    swarmState.remoteProvider == com.example.capabilities.swarm.SwarmRemoteProvider.FIREBASE &&
+                    !swarmState.remoteAuthSignedIn
+                ) {
+                    viewModel.signInSwarmGoogle(context)
+                }
+            },
+            onSelectRemoteProvider = { provider ->
+                viewModel.setSwarmRemoteProvider(provider)
+                if (swarmState.remoteEnabled &&
+                    provider == com.example.capabilities.swarm.SwarmRemoteProvider.FIREBASE &&
+                    !swarmState.remoteAuthSignedIn
+                ) {
+                    viewModel.signInSwarmGoogle(context)
+                }
+            },
+            onGoogleSignIn = { viewModel.signInSwarmGoogle(context) },
+            onGoogleSignOut = { viewModel.signOutSwarmGoogle(context) },
+            onSaveMqttConfig = viewModel::saveSwarmMqttConfig,
             onSaveRelayUrl = viewModel::setSwarmRelayUrl,
             onExportInviteCard = viewModel::exportSwarmInviteCard,
             onImportInviteCard = viewModel::importSwarmInviteCard,
@@ -1054,8 +1080,11 @@ private fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Brand identity
+        // Brand identity (weighted so long currentStep text never pushes Menu off-screen)
         Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1071,6 +1100,7 @@ private fun TopBar(
                 fontSize = 23.sp,
                 letterSpacing = 2.sp,
                 color = Bone,
+                maxLines = 1,
             )
             if (currentStep.isNotBlank()) {
                 // Paso en curso: qué está haciendo MUR en esta tool call.
@@ -1080,12 +1110,16 @@ private fun TopBar(
                     color = Copper,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             } else if (isWide) {
                 Text(
                     text = stringResource(R.string.brand_sub),
                     style = MaterialTheme.typography.labelSmall,
                     color = Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
         }

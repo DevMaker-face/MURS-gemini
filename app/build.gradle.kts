@@ -78,8 +78,13 @@ dependencies {
 
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.ai)
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.auth)
     implementation(libs.firebase.appcheck.recaptcha)
     implementation(libs.firebase.appcheck.debug)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services)
+    implementation(libs.googleid)
     // Motor JavaScript para la PC de MUR (sandbox puro Java, sin nativos).
     implementation(libs.rhino)
     // Cliente SSH para las máquinas Linux de la PC de MUR (Termux local y servidores).

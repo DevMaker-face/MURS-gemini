@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Minimal authenticated MUR owner record linking Firebase Auth UID to their active peer identity. Client must submit FieldValue.serverTimestamp() for createdAt and updatedAt.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "primaryPeerId": {
+          "type": "string",
+          "description": "Most recently active MUR peerId for this account."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public MUR display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "primaryPeerId",
+        "displayName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SwarmDevice": {
+      "title": "Swarm Device",
+      "description": "Authenticated device public cryptographic card registered under the user's own account for cross-device auto-discovery.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "peerId": {
+          "type": "string",
+          "description": "Unique MUR peer identifier."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public MUR display name on this device."
+        },
+        "sigPublicKey": {
+          "type": "string",
+          "description": "Base64 X.509 DER ECDSA P-256 public key."
+        },
+        "kaPublicKey": {
+          "type": "string",
+          "description": "Base64 X.509 DER ECDH P-256 public key."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Short SHA-256 fingerprint over sigPublicKey and kaPublicKey."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Registration timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Heartbeat timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "peerId",
+        "displayName",
+        "sigPublicKey",
+        "kaPublicKey",
+        "fingerprint",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SwarmInboxPacket": {
+      "title": "Swarm Inbox Packet",
+      "description": "End-to-end encrypted chunked frame packet delivered to a target user's swarm_inbox subcollection.",
+      "type": "object",
+      "properties": {
+        "v": {
+          "type": "integer",
+          "description": "Swarm protocol version (1)."
+        },
+        "sid": {
+          "type": "string",
+          "description": "Random session stream identifier."
+        },
+        "fromPid": {
+          "type": "string",
+          "description": "Sending MUR peerId."
+        },
+        "fromFp": {
+          "type": "string",
+          "description": "Sending MUR public key fingerprint."
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the sender."
+        },
+        "recipientUid": {
+          "type": "string",
+          "description": "Target Firebase UID owning the inbox."
+        },
+        "seq": {
+          "type": "integer",
+          "description": "Frame sequence number."
+        },
+        "total": {
+          "type": "integer",
+          "description": "Total chunks in this frame (1..32)."
+        },
+        "idx": {
+          "type": "integer",
+          "description": "Zero-based chunk index."
+        },
+        "dataB64": {
+          "type": "string",
+          "description": "URL-safe Base64 chunk of the encrypted Swarm frame."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "v",
+        "sid",
+        "fromPid",
+        "fromFp",
+        "senderUid",
+        "recipientUid",
+        "seq",
+        "total",
+        "idx",
+        "dataB64",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Owner-only MUR account root document."
+    },
+    "/users/{userId}/swarm_devices/{peerId}": {
+      "schema": {
+        "$ref": "#/entities/SwarmDevice"
+      },
+      "description": "Owner-only list of MUR devices registered under the same Google account."
+    },
+    "/users/{userId}/swarm_inbox/{packetId}": {
+      "schema": {
+        "$ref": "#/entities/SwarmInboxPacket"
+      },
+      "description": "E2EE Swarm relay mailbox: authenticated senders may create bounded ciphertext packets; only the inbox owner can read, list, and delete them."
+    }
+  }
+}

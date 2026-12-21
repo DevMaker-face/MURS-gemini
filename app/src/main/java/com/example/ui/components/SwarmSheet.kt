@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -13,13 +14,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,14 +51,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_HOST
+import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_PORT
+import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_TOPIC_PREFIX
 import com.example.capabilities.swarm.SWARM_DEFAULT_RELAY_URL
 import com.example.capabilities.swarm.SwarmPeerStatus
 import com.example.capabilities.swarm.SwarmPeerView
+import com.example.capabilities.swarm.SwarmRemoteProvider
 import com.example.capabilities.swarm.SwarmRuntimeState
 import com.example.ui.theme.Aqua
+import com.example.ui.theme.AquaInk
 import com.example.ui.theme.Bone
 import com.example.ui.theme.Copper
 import com.example.ui.theme.CopperHot
@@ -96,6 +109,10 @@ fun SwarmSheet(
     onToggleVoiceSilentMode: (Boolean) -> Unit = {},
     onToggleBluetooth: (Boolean) -> Unit = {},
     onToggleRemote: (Boolean) -> Unit = {},
+    onSelectRemoteProvider: (SwarmRemoteProvider) -> Unit = {},
+    onGoogleSignIn: () -> Unit = {},
+    onGoogleSignOut: () -> Unit = {},
+    onSaveMqttConfig: (String, String, Boolean, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
     onSaveRelayUrl: (String) -> Unit = {},
     onExportInviteCard: () -> String = { "" },
     onImportInviteCard: (String) -> Unit = {},
@@ -111,6 +128,18 @@ fun SwarmSheet(
     var localName by remember(state.localName) { mutableStateOf(state.localName) }
     var relayUrlInput by remember(state.remoteRelayUrl) {
         mutableStateOf(state.remoteRelayUrl.ifBlank { SWARM_DEFAULT_RELAY_URL })
+    }
+    var mqttHostInput by remember(state.mqttHost) {
+        mutableStateOf(state.mqttHost.ifBlank { SWARM_DEFAULT_MQTT_HOST })
+    }
+    var mqttPortInput by remember(state.mqttPort) {
+        mutableStateOf(state.mqttPort.takeIf { it in 1..65535 }?.toString() ?: SWARM_DEFAULT_MQTT_PORT.toString())
+    }
+    var mqttTlsInput by remember(state.mqttTls) { mutableStateOf(state.mqttTls) }
+    var mqttUserInput by remember(state.mqttUsername) { mutableStateOf(state.mqttUsername) }
+    var mqttPassInput by remember { mutableStateOf("") }
+    var mqttPrefixInput by remember(state.mqttTopicPrefix) {
+        mutableStateOf(state.mqttTopicPrefix.ifBlank { SWARM_DEFAULT_MQTT_TOPIC_PREFIX })
     }
     var importCardInput by remember { mutableStateOf("") }
     var cardCopiedHint by remember { mutableStateOf(false) }
@@ -253,8 +282,8 @@ fun SwarmSheet(
                             )
                             val remDesc = when {
                                 state.remoteEnabled && state.remoteStatus.isNotBlank() -> state.remoteStatus
-                                state.remoteEnabled -> "En espera de activar Enjambre (${state.remoteRelayUrl})"
-                                else -> "Buzón ciego HTTPS gratis con cifrado AES-256-GCM de extremo a extremo"
+                                state.remoteEnabled -> "En espera de activar Enjambre (${state.remoteProvider.labelEs})"
+                                else -> "Elige Firebase (Google Sign-In al habilitar) o MQTT con cifrado E2E"
                             }
                             Text(
                                 text = remDesc,
@@ -270,34 +299,279 @@ fun SwarmSheet(
                         )
                     }
 
-                    if (state.remoteEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = relayUrlInput,
-                                onValueChange = { relayUrlInput = it.take(180) },
-                                label = { Text("Servidor relay HTTPS") },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Aqua,
-                                    unfocusedBorderColor = Line,
-                                    focusedTextColor = Bone,
-                                    unfocusedTextColor = Bone,
-                                    focusedLabelColor = Aqua,
-                                    unfocusedLabelColor = Muted,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SwarmRemoteProvider.entries.forEach { provider ->
+                            val selected = state.remoteProvider == provider
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectRemoteProvider(provider) },
+                                label = { Text(provider.labelEs, fontSize = 12.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = Aqua.copy(alpha = 0.22f),
+                                    selectedLabelColor = Aqua,
+                                    labelColor = Muted,
                                 ),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("swarm_relay_url_input"),
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_remote_provider_${provider.id}"),
                             )
-                            OutlinedButton(
-                                onClick = { onSaveRelayUrl(relayUrlInput) },
-                                modifier = Modifier.testTag("swarm_relay_save_button"),
-                            ) {
-                                Text("Usar", fontSize = 12.sp)
+                        }
+                    }
+
+                    if (state.remoteEnabled) {
+                        when (state.remoteProvider) {
+                            SwarmRemoteProvider.FIREBASE -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = StageMid.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, Line),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (state.remoteAuthSignedIn) {
+                                            Text(
+                                                text = "Conectado con Google: ${state.remoteAuthLabel}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Aqua,
+                                            )
+                                            Text(
+                                                text = "Tus otros dispositivos con la misma cuenta se descubren automáticamente. Para hablar con otra persona, comparte tu tarjeta.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Muted,
+                                            )
+                                            OutlinedButton(
+                                                onClick = onGoogleSignOut,
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("swarm_firebase_signout_button"),
+                                            ) {
+                                                Text("Cerrar sesión de Google", color = Copper, fontSize = 12.sp)
+                                            }
+                                        } else {
+                                            Text(
+                                                text = "Firebase Firestore usa tu cuenta de Google para autenticar tu buzón cifrado y encontrar tus dispositivos.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Muted,
+                                            )
+                                            Button(
+                                                onClick = onGoogleSignIn,
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Aqua,
+                                                    contentColor = AquaInk,
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("swarm_firebase_signin_button"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AccountCircle,
+                                                    contentDescription = "Iniciar sesión con Google",
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text("Iniciar sesión con Google", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            SwarmRemoteProvider.MQTT -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = StageMid.copy(alpha = 0.55f),
+                                    border = BorderStroke(1.dp, Line),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = mqttHostInput,
+                                                onValueChange = { mqttHostInput = it.take(128) },
+                                                label = { Text("Broker MQTT") },
+                                                singleLine = true,
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Aqua,
+                                                    unfocusedBorderColor = Line,
+                                                    focusedTextColor = Bone,
+                                                    unfocusedTextColor = Bone,
+                                                    focusedLabelColor = Aqua,
+                                                    unfocusedLabelColor = Muted,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1.7f)
+                                                    .testTag("swarm_mqtt_host_input"),
+                                            )
+                                            OutlinedTextField(
+                                                value = mqttPortInput,
+                                                onValueChange = { mqttPortInput = it.filter(Char::isDigit).take(5) },
+                                                label = { Text("Puerto") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Aqua,
+                                                    unfocusedBorderColor = Line,
+                                                    focusedTextColor = Bone,
+                                                    unfocusedTextColor = Bone,
+                                                    focusedLabelColor = Aqua,
+                                                    unfocusedLabelColor = Muted,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(0.9f)
+                                                    .testTag("swarm_mqtt_port_input"),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = mqttUserInput,
+                                                onValueChange = { mqttUserInput = it.take(64) },
+                                                label = { Text("Usuario (opc.)") },
+                                                singleLine = true,
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Aqua,
+                                                    unfocusedBorderColor = Line,
+                                                    focusedTextColor = Bone,
+                                                    unfocusedTextColor = Bone,
+                                                    focusedLabelColor = Aqua,
+                                                    unfocusedLabelColor = Muted,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("swarm_mqtt_user_input"),
+                                            )
+                                            OutlinedTextField(
+                                                value = mqttPassInput,
+                                                onValueChange = { mqttPassInput = it.take(64) },
+                                                label = { Text("Clave (opc.)") },
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Aqua,
+                                                    unfocusedBorderColor = Line,
+                                                    focusedTextColor = Bone,
+                                                    unfocusedTextColor = Bone,
+                                                    focusedLabelColor = Aqua,
+                                                    unfocusedLabelColor = Muted,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("swarm_mqtt_pass_input"),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            OutlinedTextField(
+                                                value = mqttPrefixInput,
+                                                onValueChange = { mqttPrefixInput = it.take(64) },
+                                                label = { Text("Prefijo tópico") },
+                                                singleLine = true,
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Aqua,
+                                                    unfocusedBorderColor = Line,
+                                                    focusedTextColor = Bone,
+                                                    unfocusedTextColor = Bone,
+                                                    focusedLabelColor = Aqua,
+                                                    unfocusedLabelColor = Muted,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("swarm_mqtt_prefix_input"),
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text("TLS", style = MaterialTheme.typography.labelSmall, color = Muted)
+                                                Switch(
+                                                    checked = mqttTlsInput,
+                                                    onCheckedChange = {
+                                                        mqttTlsInput = it
+                                                        if (it && mqttPortInput == "1883") mqttPortInput = "8883"
+                                                        if (!it && mqttPortInput == "8883") mqttPortInput = "1883"
+                                                    },
+                                                    modifier = Modifier.testTag("swarm_mqtt_tls_switch"),
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                onSaveMqttConfig(
+                                                    mqttHostInput,
+                                                    mqttPortInput,
+                                                    mqttTlsInput,
+                                                    mqttUserInput,
+                                                    mqttPassInput,
+                                                    mqttPrefixInput,
+                                                )
+                                            },
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = Aqua,
+                                                contentColor = AquaInk,
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("swarm_mqtt_save_button"),
+                                        ) {
+                                            Text("Guardar y conectar MQTT", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+
+                            SwarmRemoteProvider.HTTPS_RELAY -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = relayUrlInput,
+                                        onValueChange = { relayUrlInput = it.take(180) },
+                                        label = { Text("Servidor relay HTTPS") },
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = Aqua,
+                                            unfocusedBorderColor = Line,
+                                            focusedTextColor = Bone,
+                                            unfocusedTextColor = Bone,
+                                            focusedLabelColor = Aqua,
+                                            unfocusedLabelColor = Muted,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("swarm_relay_url_input"),
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onSaveRelayUrl(relayUrlInput) },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("swarm_relay_save_button"),
+                                    ) {
+                                        Text("Usar", fontSize = 12.sp)
+                                    }
+                                }
                             }
                         }
 
@@ -314,7 +588,9 @@ fun SwarmSheet(
                                         cardCopiedHint = true
                                     }
                                 },
-                                modifier = Modifier.testTag("swarm_export_card_button"),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_export_card_button"),
                             ) {
                                 Text(if (cardCopiedHint) "Tarjeta copiada" else "Copiar mi tarjeta", fontSize = 12.sp)
                             }
@@ -331,7 +607,9 @@ fun SwarmSheet(
                                         }
                                     }
                                 },
-                                modifier = Modifier.testTag("swarm_share_card_button"),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_share_card_button"),
                             ) {
                                 Text("Compartir", fontSize = 12.sp)
                             }
@@ -366,7 +644,9 @@ fun SwarmSheet(
                                         importCardInput = ""
                                     }
                                 },
-                                modifier = Modifier.testTag("swarm_import_card_button"),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_import_card_button"),
                             ) {
                                 Text("Agregar", fontSize = 12.sp)
                             }
@@ -797,18 +1077,23 @@ fun SwarmSheet(
             )
             if (state.peers.isEmpty()) {
                 Text(
-                    text = if (state.running) {
-                        "Buscando MUR en la red local… Asegúrate de que el otro MUR tenga Enjambre activo en la misma WiFi."
-                    } else {
-                        "Activa el Enjambre para descubrir otros MUR en la misma red local."
+                    text = when {
+                        !state.running -> "Activa el Enjambre para descubrir otros MUR por WiFi, Bluetooth o enlace remoto."
+                        state.remoteEnabled && state.remoteProvider == SwarmRemoteProvider.FIREBASE && !state.remoteAuthSignedIn ->
+                            "Inicia sesión con Google en el enlace Firebase para descubrir tus dispositivos o importar una tarjeta mur-card://."
+                        state.remoteEnabled ->
+                            "Buscando MUR por red local y ${state.remoteProvider.labelEs}… Si está en otra red, asegúrate de que ambos tengan el enlace remoto activo o importa su tarjeta mur-card://."
+                        else ->
+                            "Buscando MUR en la red local… Asegúrate de que el otro MUR tenga Enjambre activo en la misma WiFi o activa el enlace remoto."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                 )
             }
             state.peers.forEach { peer ->
-                SwarmPeerCard(
-                    peer = peer,
+                key(peer.peerId) {
+                    SwarmPeerCard(
+                        peer = peer,
                     sendOpen = sendToPeerId == peer.peerId,
                     sendText = sendText,
                     dialogueThread = state.dialogue.threads.firstOrNull {
@@ -831,14 +1116,15 @@ fun SwarmSheet(
                         }
                     },
                     onSendTextChange = { sendText = it.take(4000) },
-                    onSend = {
-                        if (sendText.isNotBlank()) {
-                            onSend(peer.peerId, sendText)
-                            sendText = ""
-                            sendToPeerId = null
-                        }
-                    },
-                )
+                        onSend = {
+                            if (sendText.isNotBlank()) {
+                                onSend(peer.peerId, sendText)
+                                sendText = ""
+                                sendToPeerId = null
+                            }
+                        },
+                    )
+                }
             }
 
             // --- Bloqueados ---
@@ -916,13 +1202,30 @@ fun SwarmSheet(
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(
-                                text = "${msg.peerName} · ${msg.safetyLabel}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (msg.safetyLabel == "OK") Aqua else Copper,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${msg.peerName} · ${msg.safetyLabel}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (msg.safetyLabel == "OK") Aqua else Copper,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val receivedLabel = com.example.capabilities.swarm.SwarmHub.formatReceivedTime(msg.receivedAtMs)
+                                if (receivedLabel.isNotEmpty()) {
+                                    Text(
+                                        text = receivedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Muted,
+                                        maxLines = 1,
+                                        modifier = Modifier.testTag("swarm_inbox_time_${msg.id}"),
+                                    )
+                                }
+                            }
                             Text(
                                 text = msg.text,
                                 style = MaterialTheme.typography.bodySmall,
@@ -1076,7 +1379,9 @@ private fun SwarmPeerCard(
                 }
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (pending || peer.status == SwarmPeerStatus.REVOKED) {

@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -563,7 +564,16 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 swarmHub.configureTransports(
                     bluetoothEnabled = cfg.swarmBluetoothEnabled,
                     remoteEnabled = cfg.swarmRemoteEnabled,
+                    remoteProvider = com.example.capabilities.swarm.SwarmRemoteProvider.fromId(cfg.swarmRemoteProvider),
                     relayUrl = cfg.swarmRelayUrl,
+                    mqttConfig = com.example.capabilities.swarm.MqttBrokerConfig.normalize(
+                        host = cfg.swarmMqttHost,
+                        port = cfg.swarmMqttPort,
+                        useTls = cfg.swarmMqttTls,
+                        username = cfg.swarmMqttUsername,
+                        password = cfg.swarmMqttPassword,
+                        topicPrefix = cfg.swarmMqttTopicPrefix,
+                    ) ?: com.example.capabilities.swarm.MqttBrokerConfig(),
                 )
                 _uiState.update {
                     it.copy(
@@ -594,6 +604,69 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSwarmRemoteEnabled(enabled: Boolean) {
         viewModelScope.launch { configStore.update { it.copy(swarmRemoteEnabled = enabled) } }
+    }
+
+    fun setSwarmRemoteProvider(provider: com.example.capabilities.swarm.SwarmRemoteProvider) {
+        viewModelScope.launch { configStore.update { it.copy(swarmRemoteProvider = provider.id) } }
+    }
+
+    fun signInSwarmGoogle(context: Context) {
+        swarmHub.googleAuthManager.signInWithGoogle(
+            context = context,
+            scope = viewModelScope,
+            onAuthSuccess = { showToast("Sesión de Google conectada para Enjambre Firebase.", 3500L) },
+            onAuthCancelled = { showToast("Inicio de sesión cancelado. Pulsa «Iniciar sesión con Google» para intentarlo.", 3500L) },
+            onAuthError = { msg -> showToast("Error Google Sign-In: $msg", 4500L) },
+        )
+    }
+
+    fun signOutSwarmGoogle(context: Context) {
+        swarmHub.googleAuthManager.signOut(
+            context = context,
+            scope = viewModelScope,
+            beforeSignOut = { swarmHub.beforeFirebaseSignOut() },
+            onComplete = { showToast("Sesión de Google cerrada en Enjambre.", 3000L) },
+        )
+    }
+
+    fun saveSwarmMqttConfig(
+        host: String,
+        portText: String,
+        useTls: Boolean,
+        username: String,
+        password: String,
+        topicPrefix: String,
+    ) {
+        val port = portText.trim().toIntOrNull()
+        if (port == null || port !in 1..65535) {
+            showToast("Puerto MQTT inválido (usa 1..65535, p. ej. 8883)", 3500L)
+            return
+        }
+        val normalized = com.example.capabilities.swarm.MqttBrokerConfig.normalize(
+            host = host,
+            port = port,
+            useTls = useTls,
+            username = username,
+            password = password,
+            topicPrefix = topicPrefix,
+        )
+        if (normalized == null) {
+            showToast("Configuración MQTT inválida (revisa host y prefijo)", 3500L)
+            return
+        }
+        viewModelScope.launch {
+            configStore.update {
+                it.copy(
+                    swarmMqttHost = normalized.host,
+                    swarmMqttPort = normalized.port,
+                    swarmMqttTls = normalized.useTls,
+                    swarmMqttUsername = normalized.username,
+                    swarmMqttPassword = if (password.isNotEmpty() || username.isBlank()) password else it.swarmMqttPassword,
+                    swarmMqttTopicPrefix = normalized.topicPrefix,
+                )
+            }
+        }
+        showToast("Broker MQTT guardado: ${normalized.host}:${normalized.port}", 3200L)
     }
 
     fun setSwarmRelayUrl(url: String) {

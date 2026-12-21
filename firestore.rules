@@ -1,0 +1,136 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // 3. Entity Validation Helpers (Anti-Update-Gap)
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['userId', 'primaryPeerId', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'primaryPeerId', 'displayName', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.primaryPeerId is string && data.primaryPeerId.size() >= 1 && data.primaryPeerId.size() <= 128 &&
+             isValidId(data.primaryPeerId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSwarmDevice(data, userId, peerId) {
+      return data.keys().hasAll([
+               'userId', 'peerId', 'displayName', 'sigPublicKey',
+               'kaPublicKey', 'fingerprint', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'peerId', 'displayName', 'sigPublicKey',
+               'kaPublicKey', 'fingerprint', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId is string && data.userId == userId && data.userId.size() <= 128 &&
+             data.peerId is string && data.peerId == peerId && isValidId(data.peerId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 64 &&
+             data.sigPublicKey is string && data.sigPublicKey.size() >= 16 && data.sigPublicKey.size() <= 512 &&
+             data.kaPublicKey is string && data.kaPublicKey.size() >= 16 && data.kaPublicKey.size() <= 512 &&
+             data.fingerprint is string && data.fingerprint.size() >= 8 && data.fingerprint.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSwarmInboxPacket(data, recipientUserId) {
+      return data.keys().hasAll([
+               'v', 'sid', 'fromPid', 'fromFp', 'senderUid',
+               'recipientUid', 'seq', 'total', 'idx', 'dataB64', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'v', 'sid', 'fromPid', 'fromFp', 'senderUid',
+               'recipientUid', 'seq', 'total', 'idx', 'dataB64', 'createdAt'
+             ]) &&
+             data.v is int && data.v == 1 &&
+             data.sid is string && data.sid.size() >= 1 && data.sid.size() <= 48 &&
+             data.fromPid is string && data.fromPid.size() >= 1 && data.fromPid.size() <= 128 &&
+             isValidId(data.fromPid) &&
+             data.fromFp is string && data.fromFp.size() >= 8 && data.fromFp.size() <= 128 &&
+             data.senderUid is string && data.senderUid == request.auth.uid && data.senderUid.size() <= 128 &&
+             data.recipientUid is string && data.recipientUid == recipientUserId && data.recipientUid.size() <= 128 &&
+             data.seq is int && data.seq >= 0 && data.seq <= 10000000 &&
+             data.total is int && data.total >= 1 && data.total <= 32 &&
+             data.idx is int && data.idx >= 0 && data.idx < data.total &&
+             data.dataB64 is string && data.dataB64.size() >= 1 && data.dataB64.size() <= 4096 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // 4. Collection Rules
+    match /users/{userId} {
+      allow get, delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserAccount(incoming(), userId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserAccount(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['primaryPeerId', 'displayName', 'updatedAt']);
+
+      match /swarm_devices/{peerId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(peerId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(peerId) &&
+                         request.auth.uid == userId &&
+                         isValidSwarmDevice(incoming(), userId, peerId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(peerId) &&
+                         request.auth.uid == userId &&
+                         isValidSwarmDevice(incoming(), userId, peerId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().peerId == existing().peerId &&
+                         incoming().sigPublicKey == existing().sigPublicKey &&
+                         incoming().kaPublicKey == existing().kaPublicKey &&
+                         incoming().fingerprint == existing().fingerprint &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      }
+
+      match /swarm_inbox/{packetId} {
+        allow get, delete: if isSignedIn() && isValidId(userId) && isValidId(packetId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(packetId) &&
+                         isValidSwarmInboxPacket(incoming(), userId) &&
+                         exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+      }
+    }
+  }
+}

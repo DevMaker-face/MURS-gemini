@@ -54,13 +54,23 @@ private data class HubRuntime(
     val bluetoothStatus: String = "",
     val remoteEnabled: Boolean = false,
     val remoteConnected: Boolean = false,
+    val remoteProvider: SwarmRemoteProvider = SwarmRemoteProvider.FIREBASE,
     val remoteRelayUrl: String = SWARM_DEFAULT_RELAY_URL,
     val remoteStatus: String = "",
+    val remoteAuthSignedIn: Boolean = false,
+    val remoteAuthUid: String = "",
+    val remoteAuthLabel: String = "",
+    val mqttHost: String = SWARM_DEFAULT_MQTT_HOST,
+    val mqttPort: Int = SWARM_DEFAULT_MQTT_PORT,
+    val mqttTls: Boolean = true,
+    val mqttUsername: String = "",
+    val mqttTopicPrefix: String = SWARM_DEFAULT_MQTT_TOPIC_PREFIX,
 )
 
 private data class OnlineInfo(
     val connection: SwarmConnection,
     val sas: String,
+    val attachedAtMs: Long,
 )
 
 private data class PendingPing(
@@ -172,6 +182,7 @@ class SwarmHub(
     private val connections = ConcurrentHashMap<String, SwarmConnection>()
     private val pendingPings = ConcurrentHashMap<String, PendingPing>()
     private val connectThrottle = ConcurrentHashMap<String, Long>()
+    private val remoteConnectThrottle = ConcurrentHashMap<String, Long>()
     private val announcedPending = ConcurrentHashMap.newKeySet<String>()
     private val announcedSas = ConcurrentHashMap.newKeySet<String>()
     /** Perfil público de networking de este MUR (se intercambia con pares aprobados). */
@@ -223,7 +234,29 @@ class SwarmHub(
         )
     }
 
-    private val remoteTransport by lazy {
+    val googleAuthManager = SwarmGoogleAuthManager(appContext)
+
+    init {
+        scope.launch {
+            googleAuthManager.userState.collect { authSnap ->
+                _runtime.update {
+                    it.copy(
+                        remoteAuthSignedIn = authSnap.signedIn,
+                        remoteAuthUid = authSnap.uid,
+                        remoteAuthLabel = authSnap.label,
+                    )
+                }
+                val rt = _runtime.value
+                if (rt.running && rt.remoteEnabled && rt.remoteProvider == SwarmRemoteProvider.FIREBASE) {
+                    opMutex.withLock {
+                        if (authSnap.signedIn) firebaseTransport.start() else firebaseTransport.stop()
+                    }
+                }
+            }
+        }
+    }
+
+    private val remoteTransport: SwarmRemoteTransport by lazy {
         SwarmRemoteTransport(
             identityProvider = { _identity.value ?: identityManager.loadOrCreate() },
             isBlocked = { pid, fp -> blockRegistry.isBlocked(pid.orEmpty(), fp) },
@@ -233,36 +266,132 @@ class SwarmHub(
             },
             onConnection = { conn -> attachConnection(conn) },
             onStatusChanged = { connected, status ->
-                _runtime.update { it.copy(remoteConnected = connected, remoteStatus = status) }
+                if (_runtime.value.remoteProvider == SwarmRemoteProvider.HTTPS_RELAY) {
+                    _runtime.update { it.copy(remoteConnected = connected, remoteStatus = status) }
+                }
             },
         )
     }
 
+    private val firebaseTransport: SwarmFirebaseTransport by lazy {
+        SwarmFirebaseTransport(
+            context = appContext,
+            identityProvider = { _identity.value ?: identityManager.loadOrCreate() },
+            isBlocked = { pid, fp -> blockRegistry.isBlocked(pid.orEmpty(), fp) },
+            peerUidProvider = { pid -> registry.find(pid)?.lastRemoteUid },
+            authorizePeer = { card, remoteUid ->
+                authorizePeerCard(card = card, host = null, port = null, remoteUid = remoteUid)
+            },
+            onPeerDiscoveredSameAccount = { card, uid ->
+                val res = registry.upsertSeen(card = card, remoteUid = uid)
+                val record = when (res) {
+                    is SwarmPeerUpsert.NewPending -> res.record
+                    is SwarmPeerUpsert.Known -> res.record
+                    else -> null
+                }
+                if (record != null && _runtime.value.running && _runtime.value.remoteEnabled &&
+                    activeConnection(record.card.peerId.lowercase()) == null
+                ) {
+                    launchThrottledRemoteConnect(record)
+                }
+            },
+            onConnection = { conn -> attachConnection(conn) },
+            onStatusChanged = { connected, status ->
+                if (_runtime.value.remoteProvider == SwarmRemoteProvider.FIREBASE) {
+                    _runtime.update { it.copy(remoteConnected = connected, remoteStatus = status) }
+                }
+            },
+        )
+    }
+
+    private val mqttTransport: SwarmMqttTransport by lazy {
+        SwarmMqttTransport(
+            identityProvider = { _identity.value ?: identityManager.loadOrCreate() },
+            isBlocked = { pid, fp -> blockRegistry.isBlocked(pid.orEmpty(), fp) },
+            authorizePeer = { card ->
+                authorizePeerCard(card = card, host = null, port = null)
+            },
+            onConnection = { conn -> attachConnection(conn) },
+            onStatusChanged = { connected, status ->
+                if (_runtime.value.remoteProvider == SwarmRemoteProvider.MQTT) {
+                    _runtime.update { it.copy(remoteConnected = connected, remoteStatus = status) }
+                }
+            },
+        )
+    }
+
+    private var activeMqttConfig: MqttBrokerConfig = MqttBrokerConfig()
+
     // --- Ciclo de vida ------------------------------------------------------
 
-    /** Actualiza las preferencias de Bluetooth y Relay Remoto en runtime. */
+    /** Actualiza las preferencias de Bluetooth y transporte Remoto (Firebase / MQTT / HTTPS) en runtime. */
     fun configureTransports(
         bluetoothEnabled: Boolean,
         remoteEnabled: Boolean,
+        remoteProvider: SwarmRemoteProvider = SwarmRemoteProvider.FIREBASE,
         relayUrl: String = SWARM_DEFAULT_RELAY_URL,
+        mqttConfig: MqttBrokerConfig = MqttBrokerConfig(),
     ) {
         val cleanRelay = RemoteTopicDirectory.normalizeRelayUrl(relayUrl, allowLocalHttp = true)
             ?: SWARM_DEFAULT_RELAY_URL
+        activeMqttConfig = mqttConfig
         _runtime.update {
             it.copy(
                 bluetoothEnabled = bluetoothEnabled,
                 remoteEnabled = remoteEnabled,
+                remoteProvider = remoteProvider,
                 remoteRelayUrl = cleanRelay,
+                mqttHost = mqttConfig.host,
+                mqttPort = mqttConfig.port,
+                mqttTls = mqttConfig.useTls,
+                mqttUsername = mqttConfig.username,
+                mqttTopicPrefix = mqttConfig.topicPrefix,
             )
         }
         scope.launch {
             opMutex.withLock {
                 if (_runtime.value.running) {
                     if (bluetoothEnabled) bluetoothTransport.start() else bluetoothTransport.stop()
-                    if (remoteEnabled) remoteTransport.start(cleanRelay) else remoteTransport.stop()
+                    applyRemoteTransportLocked(remoteEnabled, remoteProvider, cleanRelay, mqttConfig)
                 }
             }
         }
+    }
+
+    private fun applyRemoteTransportLocked(
+        remoteEnabled: Boolean,
+        provider: SwarmRemoteProvider,
+        relayUrl: String,
+        mqttConfig: MqttBrokerConfig,
+    ) {
+        if (!remoteEnabled) {
+            firebaseTransport.stop()
+            mqttTransport.stop()
+            remoteTransport.stop()
+            _runtime.update { it.copy(remoteConnected = false, remoteStatus = "Apagado") }
+            return
+        }
+        when (provider) {
+            SwarmRemoteProvider.FIREBASE -> {
+                mqttTransport.stop()
+                remoteTransport.stop()
+                firebaseTransport.start()
+            }
+            SwarmRemoteProvider.MQTT -> {
+                firebaseTransport.stop()
+                remoteTransport.stop()
+                mqttTransport.start(mqttConfig)
+            }
+            SwarmRemoteProvider.HTTPS_RELAY -> {
+                firebaseTransport.stop()
+                mqttTransport.stop()
+                remoteTransport.start(relayUrl)
+            }
+        }
+    }
+
+    fun beforeFirebaseSignOut() {
+        runCatching { firebaseTransport.stop() }
     }
 
     /** Reintenta iniciar Bluetooth tras conceder permisos o encender el adaptador. */
@@ -361,7 +490,9 @@ class SwarmHub(
             runCatching { bluetoothTransport.start() }
         }
         if (rt.remoteEnabled) {
-            runCatching { remoteTransport.start(rt.remoteRelayUrl) }
+            runCatching {
+                applyRemoteTransportLocked(true, rt.remoteProvider, rt.remoteRelayUrl, activeMqttConfig)
+            }
         }
         startDialogueTicker()
     }
@@ -381,9 +512,43 @@ class SwarmHub(
                         )
                     }
                     retryEligibleDialogues()
+                    maybeReconnectRemotePeers()
                 }
             }
         }
+    }
+
+    private fun launchThrottledRemoteConnect(rec: SwarmPeerRecord) {
+        val key = rec.card.peerId.lowercase()
+        val now = clockMs()
+        val last = remoteConnectThrottle[key]
+        if (last != null && now - last < 20_000L) return
+        remoteConnectThrottle[key] = now
+        if (remoteConnectThrottle.size > 256) {
+            remoteConnectThrottle.entries.removeIf { now - it.value > 120_000L }
+        }
+        scope.launch(Dispatchers.IO) {
+            connectRemoteByProviderSync(rec)
+        }
+    }
+
+    private fun maybeReconnectRemotePeers() {
+        val rt = _runtime.value
+        if (!rt.running || !rt.remoteEnabled) return
+        if (rt.remoteProvider == SwarmRemoteProvider.FIREBASE) {
+            firebaseTransport.ensureConnected()
+        }
+        registry.records.value
+            .filter {
+                it.status != SwarmPeerStatus.REVOKED &&
+                    !blockRegistry.isBlocked(it.card.peerId, it.card.fingerprint)
+            }
+            .forEach { rec ->
+                val key = rec.card.peerId.lowercase()
+                if (activeConnection(key) == null) {
+                    launchThrottledRemoteConnect(rec)
+                }
+            }
     }
 
     private fun retryEligibleDialogues() {
@@ -440,6 +605,8 @@ class SwarmHub(
         dialogueStartPending.clear()
         dialogue.pauseAllBySystem("Enjambre apagado")
         runCatching { bluetoothTransport.stop() }
+        runCatching { firebaseTransport.stop() }
+        runCatching { mqttTransport.stop() }
         runCatching { remoteTransport.stop() }
         runCatching { server?.close() }
         server = null
@@ -463,7 +630,10 @@ class SwarmHub(
         }
         runCatching { closeNetworkResources() }
         runCatching { bluetoothTransport.close() }
+        runCatching { firebaseTransport.close() }
+        runCatching { mqttTransport.close() }
         runCatching { remoteTransport.close() }
+        runCatching { googleAuthManager.release() }
         scope.cancel()
     }
 
@@ -687,6 +857,7 @@ class SwarmHub(
         expectedFingerprint: String? = null,
         bluetoothAddress: String? = null,
         relayUrl: String? = null,
+        remoteUid: String? = null,
     ): Boolean {
         val own = _identity.value ?: identityManager.loadOrCreate()
         if (card.peerId.equals(own.peerId, ignoreCase = true)) return false
@@ -710,7 +881,7 @@ class SwarmHub(
         }
         if (blockRegistry.isBlocked(card.peerId, card.fingerprint)) return false
 
-        return when (val result = registry.upsertSeen(card, host, port, bluetoothAddress = bluetoothAddress, relayUrl = relayUrl)) {
+        return when (val result = registry.upsertSeen(card, host, port, bluetoothAddress = bluetoothAddress, relayUrl = relayUrl, remoteUid = remoteUid)) {
             is SwarmPeerUpsert.Invalid -> false
             is SwarmPeerUpsert.IdentityChanged -> {
                 addAlert(
@@ -747,6 +918,12 @@ class SwarmHub(
             if (expectedPeerId.equals(own.peerId, ignoreCase = true)) return
             if (blockRegistry.isBlocked(expectedPeerId, expectedFingerprint)) return
             if (activeConnection(expectedPeerId.lowercase()) != null) return
+        } else {
+            val alreadyConnected = registry.records.value.any { rec ->
+                rec.lastHost == host && rec.lastPort == port &&
+                    activeConnection(rec.card.peerId.lowercase()) != null
+            }
+            if (alreadyConnected) return
         }
         val now = clockMs()
         val throttleKey = expectedPeerId?.lowercase() ?: "$host:$port"
@@ -814,12 +991,20 @@ class SwarmHub(
         // Desempate determinista si ambos MUR conectan a la vez.
         val newPreferred = initiatorId.lowercase() < responderId.lowercase()
 
+        val now = clockMs()
         var keepNew = true
         synchronized(connectionLock) {
             val existing = connections[key]
-            if (existing != null && existing !== conn && !existing.isClosed) {
-                if (newPreferred) {
+            if (existing != null && existing !== conn && !existing.isClosed && existing.session != null) {
+                val existingPriority = transportPriority(existing.transportKind)
+                val newPriority = transportPriority(conn.transportKind)
+                val existingInfo = online.value[key]
+                val simultaneousTieBreak = existingInfo != null &&
+                    kotlin.math.abs(now - existingInfo.attachedAtMs) < 5_000L &&
+                    newPreferred
+                if (newPriority > existingPriority || simultaneousTieBreak) {
                     connections[key] = conn
+                    online.update { it + (key to OnlineInfo(conn, session.sas, now)) }
                     runCatching { existing.close() }
                 } else {
                     keepNew = false
@@ -827,11 +1012,10 @@ class SwarmHub(
                 }
             } else {
                 connections[key] = conn
+                online.update { it + (key to OnlineInfo(conn, session.sas, now)) }
             }
         }
         if (!keepNew) return
-
-        online.update { it + (key to OnlineInfo(conn, session.sas)) }
 
         val record = registry.find(card.peerId)
         if (record?.status == SwarmPeerStatus.PENDING && announcedSas.add(key)) {
@@ -1173,20 +1357,32 @@ class SwarmHub(
         }
     }
 
+    private fun transportPriority(kind: SwarmTransportKind): Int = when (kind) {
+        SwarmTransportKind.LAN -> 3
+        SwarmTransportKind.BLUETOOTH -> 2
+        SwarmTransportKind.REMOTE -> 1
+    }
+
     private fun cleanupConnection(conn: SwarmConnection, key: String) {
-        val current = activeConnection(key)
-        if (current === conn || current == null) {
-            synchronized(connectionLock) {
-                if (connections[key] === conn) {
-                    connections.remove(key)
+        var removedActive = false
+        synchronized(connectionLock) {
+            val current = connections[key]
+            if (current === conn) {
+                connections.remove(key)
+                removedActive = true
+                online.update { map ->
+                    val info = map[key]
+                    if (info == null || info.connection === conn) map - key else map
                 }
-            }
-            online.update { map ->
-                val info = map[key]
-                if (info == null || info.connection === conn) map - key else map
+            } else if (current == null || current.isClosed) {
+                online.update { map ->
+                    val info = map[key]
+                    if (info == null || info.connection === conn) map - key else map
+                }
             }
         }
         runCatching { conn.close() }
+        if (!removedActive) return
         val failed = mutableListOf<CompletableDeferred<Unit>>()
         val iterator = pendingPings.entries.iterator()
         while (iterator.hasNext()) {
@@ -1266,6 +1462,7 @@ class SwarmHub(
                 transportKind = info?.connection?.transportKind,
                 lastBluetoothAddress = rec.lastBluetoothAddress,
                 lastRelayUrl = rec.lastRelayUrl,
+                lastRemoteUid = rec.lastRemoteUid,
             )
         }.sortedWith(
             compareByDescending<SwarmPeerView> { it.online }
@@ -1292,8 +1489,17 @@ class SwarmHub(
             bluetoothStatus = base.runtime.bluetoothStatus,
             remoteEnabled = base.runtime.remoteEnabled,
             remoteConnected = base.runtime.remoteConnected,
+            remoteProvider = base.runtime.remoteProvider,
             remoteRelayUrl = base.runtime.remoteRelayUrl,
             remoteStatus = base.runtime.remoteStatus,
+            remoteAuthSignedIn = base.runtime.remoteAuthSignedIn,
+            remoteAuthUid = base.runtime.remoteAuthUid,
+            remoteAuthLabel = base.runtime.remoteAuthLabel,
+            mqttHost = base.runtime.mqttHost,
+            mqttPort = base.runtime.mqttPort,
+            mqttTls = base.runtime.mqttTls,
+            mqttUsername = base.runtime.mqttUsername,
+            mqttTopicPrefix = base.runtime.mqttTopicPrefix,
         )
     }
 
@@ -1352,6 +1558,16 @@ class SwarmHub(
         return "Ahora llamas a ${rec.card.peerId.take(8)}… como $clean en este dispositivo."
     }
 
+    private fun connectRemoteByProviderSync(rec: SwarmPeerRecord): SwarmConnection? {
+        val rt = _runtime.value
+        if (!rt.remoteEnabled) return null
+        return when (rt.remoteProvider) {
+            SwarmRemoteProvider.FIREBASE -> firebaseTransport.connectSync(rec)
+            SwarmRemoteProvider.MQTT -> mqttTransport.connectSync(rec)
+            SwarmRemoteProvider.HTTPS_RELAY -> remoteTransport.connectSync(rec)
+        }
+    }
+
     private fun connectBestAvailableSync(rec: SwarmPeerRecord): SwarmConnection? {
         val host = rec.lastHost
         val port = rec.lastPort
@@ -1364,7 +1580,7 @@ class SwarmHub(
             bluetoothTransport.connectByAddress(btAddr, rec.card.peerId)?.let { return it }
         }
         if (rt.remoteEnabled) {
-            remoteTransport.connectSync(rec)?.let { return it }
+            connectRemoteByProviderSync(rec)?.let { return it }
         }
         return null
     }
@@ -1379,7 +1595,16 @@ class SwarmHub(
         var conn = activeConnection(key)
         if (conn == null) {
             conn = connectBestAvailableSync(rec)
-            if (conn == null && rec.lastHost.isNullOrBlank() && rec.lastBluetoothAddress.isNullOrBlank() && !_runtime.value.remoteEnabled) {
+            val rt = _runtime.value
+            if (conn == null && rt.remoteEnabled &&
+                rt.remoteProvider == SwarmRemoteProvider.FIREBASE &&
+                rec.lastRemoteUid.isNullOrBlank() &&
+                rec.lastHost.isNullOrBlank() &&
+                rec.lastBluetoothAddress.isNullOrBlank()
+            ) {
+                return@withContext "Falta el UID de Firebase de ${rec.publicName}. Pídele que inicie sesión con Google y vuelve a importar su tarjeta mur-card://."
+            }
+            if (conn == null && rec.lastHost.isNullOrBlank() && rec.lastBluetoothAddress.isNullOrBlank() && !rt.remoteEnabled) {
                 return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento o activa el enlace remoto."
             }
         }
@@ -1640,8 +1865,16 @@ class SwarmHub(
 
     override fun exportInviteCard(): String {
         val own = _identity.value ?: identityManager.loadOrCreate().also { _identity.value = it }
-        val relay = _runtime.value.remoteRelayUrl.ifBlank { SWARM_DEFAULT_RELAY_URL }
-        return SwarmInviteCardCodec.encode(own.card, relay)
+        val rt = _runtime.value
+        val relay = rt.remoteRelayUrl.ifBlank { SWARM_DEFAULT_RELAY_URL }
+        return SwarmInviteCardCodec.encode(
+            card = own.card,
+            relayUrl = relay,
+            firebaseUid = googleAuthManager.currentUidOrNull(),
+            mqttHost = rt.mqttHost,
+            mqttPort = rt.mqttPort,
+            mqttPrefix = rt.mqttTopicPrefix,
+        )
     }
 
     override fun importInviteCard(raw: String): String {
@@ -1657,21 +1890,27 @@ class SwarmHub(
         if (blockRegistry.isBlocked(parsed.card.peerId, parsed.card.fingerprint)) {
             return "Ese MUR está bloqueado localmente."
         }
-        return when (val res = registry.upsertSeen(parsed.card, relayUrl = parsed.relayUrl)) {
+        return when (
+            val res = registry.upsertSeen(
+                card = parsed.card,
+                relayUrl = parsed.relayUrl,
+                remoteUid = parsed.firebaseUid,
+            )
+        ) {
             is SwarmPeerUpsert.Invalid -> "No pude guardar la tarjeta: ${res.reason}."
             is SwarmPeerUpsert.IdentityChanged ->
                 "Aviso de seguridad: ${res.existing.publicName} ya existe con otra huella criptográfica."
             is SwarmPeerUpsert.NewPending -> {
                 val r = res.record
                 if (_runtime.value.running && _runtime.value.remoteEnabled) {
-                    scope.launch { remoteTransport.connectSync(r) }
+                    scope.launch { connectRemoteByProviderSync(r) }
                 }
                 "Contacto remoto agregado: ${r.publicName} (huella ${r.card.fingerprint.take(12)}…). Verifica el código SAS y apruébalo."
             }
             is SwarmPeerUpsert.Known -> {
                 val r = res.record
                 if (_runtime.value.running && _runtime.value.remoteEnabled && activeConnection(r.card.peerId.lowercase()) == null) {
-                    scope.launch { remoteTransport.connectSync(r) }
+                    scope.launch { connectRemoteByProviderSync(r) }
                 }
                 "Contacto actualizado: ${r.publicName} (${r.status.labelEs})."
             }
@@ -2047,7 +2286,12 @@ class SwarmHub(
                 appendLine("Bluetooth: ${snapshot.bluetoothStatus.ifBlank { if (snapshot.bluetoothActive) "activo" else "en espera" }}")
             }
             if (snapshot.remoteEnabled) {
-                appendLine("Enlace remoto (${snapshot.remoteRelayUrl}): ${snapshot.remoteStatus.ifBlank { if (snapshot.remoteConnected) "conectado" else "en espera" }}")
+                val targetLabel = when (snapshot.remoteProvider) {
+                    SwarmRemoteProvider.FIREBASE -> "Firebase"
+                    SwarmRemoteProvider.MQTT -> "MQTT ${snapshot.mqttHost}:${snapshot.mqttPort}"
+                    SwarmRemoteProvider.HTTPS_RELAY -> snapshot.remoteRelayUrl
+                }
+                appendLine("Enlace remoto ($targetLabel): ${snapshot.remoteStatus.ifBlank { if (snapshot.remoteConnected) "conectado" else "en espera" }}")
             }
             if (snapshot.lastError != null) {
                 appendLine("Aviso de red: ${snapshot.lastError}")
@@ -2081,7 +2325,9 @@ class SwarmHub(
                 appendLine()
                 appendLine("Bandeja de pares (últimos ${snapshot.inbox.takeLast(5).size}):")
                 snapshot.inbox.takeLast(5).forEach { msg ->
-                    appendLine("- [${msg.safetyLabel}] ${msg.peerName}: ${msg.text.replace(Regex("\\s+"), " ").take(160)}")
+                    val timePart = formatReceivedTime(msg.receivedAtMs, clockMs())
+                    val prefix = if (timePart.isNotEmpty()) "[$timePart] " else ""
+                    appendLine("- $prefix[${msg.safetyLabel}] ${msg.peerName}: ${msg.text.replace(Regex("\\s+"), " ").take(160)}")
                 }
             }
             if (snapshot.alerts.isNotEmpty()) {
@@ -2113,7 +2359,26 @@ class SwarmHub(
     }
 
     companion object {
+        private val TIME_ONLY_FMT: java.time.format.DateTimeFormatter =
+            java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        private val DATE_TIME_FMT: java.time.format.DateTimeFormatter =
+            java.time.format.DateTimeFormatter.ofPattern("dd/MM HH:mm")
+
         fun formatSas(sas: String): String =
             if (sas.length == 6) "${sas.take(3)} ${sas.drop(3)}" else sas
+
+        fun formatReceivedTime(
+            epochMs: Long,
+            nowMs: Long = System.currentTimeMillis(),
+            zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+        ): String {
+            if (epochMs <= 0L) return ""
+            return runCatching {
+                val msgDateTime = java.time.Instant.ofEpochMilli(epochMs).atZone(zoneId)
+                val today = java.time.Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+                val fmt = if (msgDateTime.toLocalDate() == today) TIME_ONLY_FMT else DATE_TIME_FMT
+                msgDateTime.format(fmt)
+            }.getOrDefault("")
+        }
     }
 }

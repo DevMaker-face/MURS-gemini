@@ -475,18 +475,17 @@ private fun ComposerRow(
 
         IconButton(
             onClick = onSendClick,
-            enabled = status != PresenceStatus.THINKING,
             modifier = Modifier
                 .size(48.dp)
                 .testTag("send_button")
                 .clip(CircleShape)
                 .border(1.dp, Copper.copy(alpha = 0.55f), CircleShape)
-                .background(Copper.copy(alpha = if (status == PresenceStatus.THINKING) 0.08f else 0.22f)),
+                .background(Copper.copy(alpha = 0.22f)),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.Send,
                 contentDescription = stringResource(R.string.btn_speak),
-                tint = if (status == PresenceStatus.THINKING) Muted else CopperHot,
+                tint = CopperHot,
                 modifier = Modifier.size(20.dp),
             )
         }

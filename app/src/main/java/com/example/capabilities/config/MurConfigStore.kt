@@ -77,10 +77,19 @@ data class MurCapabilitiesConfig(
     val voiceSilentMode: Boolean = false,
     /** Descubrimiento y comunicación MUR-MUR por Bluetooth (BLE + L2CAP/RFCOMM). */
     val swarmBluetoothEnabled: Boolean = false,
-    /** Comunicación MUR-MUR a distancia fuera de la LAN vía relay HTTP cifrado E2E. */
+    /** Comunicación MUR-MUR a distancia fuera de la LAN (Firebase con login o MQTT/HTTPS). */
     val swarmRemoteEnabled: Boolean = false,
-    /** URL del servidor relay para comunicación remota (por defecto https://ntfy.sh). */
+    /** Proveedor remoto seleccionado: firebase | mqtt | https. */
+    val swarmRemoteProvider: String = com.example.capabilities.swarm.SwarmRemoteProvider.FIREBASE.id,
+    /** URL del servidor relay para comunicación remota HTTPS (por defecto https://ntfy.sh). */
     val swarmRelayUrl: String = com.example.capabilities.swarm.SWARM_DEFAULT_RELAY_URL,
+    /** Configuración de broker MQTT para comunicación a distancia. */
+    val swarmMqttHost: String = com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_HOST,
+    val swarmMqttPort: Int = com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_PORT,
+    val swarmMqttTls: Boolean = true,
+    val swarmMqttUsername: String = "",
+    val swarmMqttPassword: String = "",
+    val swarmMqttTopicPrefix: String = com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_TOPIC_PREFIX,
 )
 
 class MurConfigStore(private val context: Context) {
