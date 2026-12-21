@@ -1,63 +1,92 @@
 MUR · presencia digital — LICENCIA PROPIETARIA
 Copyright (c) 2026 DevMaker-face. Todos los derechos reservados.
 
-TERMINOS DE USO
+TÉRMINOS DE USO Y SEGURIDAD
 
 1. TITULARIDAD
-   Este software, su código fuente, su diseño, sus avatars, su voz, sus
-   nombres y toda su documentación son obra del titular indicado arriba y
-   están protegidos por las leyes de propiedad intelectual.
+   Este software, su código fuente, su diseño visual, sus avatares originales,
+   sus configuraciones de voz, sus nombres y toda su documentación son obra
+   del titular indicado arriba y están protegidos por las leyes aplicables de
+   propiedad intelectual y derechos de autor.
 
 2. ALCANCE DE LA LICENCIA
    El acceso y uso de este software es PRIVADO y de naturaleza COMERCIAL
    exclusiva de su titular, salvo autorización expresa y por escrito.
-   Queda reservada toda utilidad comercial: reproducción, distribución,
-   comunicación pública, transformación, sublicencia, alquiler, exposición,
-   descarga, instalación en servidores de terceros y explotación de cualquier
-   tipo, total o parcial.
+   Queda reservada toda utilidad comercial o pública: reproducción,
+   distribución, comunicación pública, transformación, sublicencia, alquiler,
+   exposición, publicación, instalación en servidores de terceros y explotación
+   de cualquier tipo, total o parcial.
 
 3. USO AUTORIZADO
    Se permite únicamente:
-   a) El uso personal y operativo del software por su titular en sus
-      dispositivos, incluidas las instalaciones que sean necesarias para
-      ello (desarrollo, pruebas y respaldo).
-   b) El uso por personas o sistemas estrictamente dependientes del titular
-      (colaboradores, proveedores de servicios o dispositivos vinculados),
-      siempre bajo su responsabilidad y sin transferencia de derechos.
+   a) El uso personal y operativo del software por su titular en sus propios
+      dispositivos, incluidas las instalaciones necesarias para desarrollo,
+      pruebas y respaldo.
+   b) El uso por personas o sistemas estrictamente autorizados y dependientes
+      del titular (colaboradores, proveedores de servicios o dispositivos
+      vinculados), siempre bajo su responsabilidad directa y sin transferencia
+      de derechos.
 
-4. PROHICIONES
-   Sin autorización escrita del titular no se puede:
-   a) Copiar, modificar, traducir o crear obras derivadas.
-   b) Distribuir, publicar, vender, arrendar o ceder el software o sus
-      partes, en código fuente o compilado.
-   c) Usar el software, sus marcas, avatars o nombres para prestar servicios
-      a terceros o en productos de terceros.
-   d) Eliminar avisos de copyright, atribución o notices de este archivo.
+4. PROHIBICIONES
+   Sin autorización previa y por escrito del titular no se puede:
+   a) Copiar, modificar, traducir o crear obras derivadas del software.
+   b) Distribuir, publicar, vender, arrendar o ceder el software o sus partes,
+      en código fuente o en formato compilado (APK / AAB).
+   c) Usar el software, sus marcas, avatares o nombres para prestar servicios
+      a terceros o integrarlos en productos de terceros.
+   d) Eliminar o alterar avisos de copyright, atribución o términos de este
+      archivo.
+   e) Utilizar el software para acoso, suplantación de identidad, interceptación
+      no autorizada, envío masivo de spam o elusión de mecanismos de seguridad.
 
-5. DATOS Y PRIVACIDAD
-   El software puede procesar datos personales del usuario (memoria,
-   notificaciones, pantalla y credenciales de servicios externos). El
-   tratamiento de esos datos es responsabilidad exclusiva del titular que
-   opera la instalación; el software no envía datos a servidores propios
-   del autor.
+5. DATOS, PRIVACIDAD Y SERVICIOS OPCIONALES
+   a) Almacenamiento local: la memoria (SOUL.md, USER.md, MEMORY.md), la ficha
+      de identidad, las credenciales locales, la bandeja del Enjambre, las
+      rutinas y el espacio de trabajo de la PC de MUR se almacenan en el
+      almacenamiento privado del dispositivo.
+   b) Servicios externos opcionales: si la persona usuaria decide activarlos,
+      la aplicación puede comunicarse con servicios de terceros bajo sus
+      propias cuentas y términos (por ejemplo: Firebase AI Logic / Gemini,
+      Cloud Firestore con Google Sign-In para el Enjambre remoto, un broker
+      MQTT configurado por el usuario, proveedores compatibles con OpenAI o
+      servidores SSH / MCP). El autor no opera servidores propios de
+      telemetría ni recibe copias de los datos del usuario.
+   c) Responsabilidad de la persona operadora: quien instala y configura la
+      aplicación es responsable de custodiar sus credenciales, revisar los
+      permisos otorgados en Sentinel y cumplir la normativa de privacidad y
+      protección de datos aplicable a los terceros con quienes interactúe
+      (incluido el puente de notificaciones, la cámara, la accesibilidad o el
+      Enjambre MUR-MUR).
 
-6. SIN GARANTÍAS
-   El software se entrega "tal cual", sin garantía de ningún tipo, expreso
-   o implícito, incluyendo comerciabilidad, idoneidad para un fin concreto
-   y no infracción. El titular no será responsable de daños directos,
-   indirectos, especiales o consecuentes derivados de su uso o de la
-   imposibilidad de usarlo.
+6. SEGURIDAD Y CONTROL DEL USUARIO
+   a) Las comunicaciones del Enjambre MUR-MUR viajan cifradas extremo a extremo
+      (AES-256-GCM) y requieren verificación y aprobación explícita del par.
+   b) El modo "Allow all" desactiva las confirmaciones de Sentinel; su uso es
+      bajo responsabilidad exclusiva de quien lo activa.
+   c) La función de cámara de conciencia visual procesa fotogramas puntuales
+      en memoria sin almacenarlos en el dispositivo.
 
-7. VIGENCIA Y LEY APLICABLE
-   Esta licencia rige desde la fecha del copyright y mientras el titular no
-   la modifique o retire. Se interpreta según la ley del domicilio del
-   titular, sin perjuicio de las normas imperativas aplicables.
+7. SIN GARANTÍAS Y LIMITACIÓN DE RESPONSABILIDAD
+   El software se entrega "tal cual" ("as is"), sin garantía de ningún tipo,
+   expresa o implícita, incluyendo comerciabilidad, idoneidad para un fin
+   concreto, disponibilidad continua de servicios de terceros (Google, Firebase,
+   brokers MQTT, proveedores de IA) y no infracción. En la máxima medida
+   permitida por la ley, el titular no será responsable de daños directos,
+   indirectos, incidentales, especiales o consecuentes derivados del uso o de
+   la imposibilidad de usar el software.
 
-8. TERCEROS Y ATRIBUCIÓN
-   Algunas piezas de este software están inspiradas en el diseño de nanoMuse
+8. VIGENCIA Y LEY APLICABLE
+   Esta licencia rige desde la fecha del copyright y mientras el titular no la
+   modifique o revoque. Se interpreta según la ley del domicilio del titular,
+   sin perjuicio de las normas imperativas aplicables al usuario.
+
+9. TERCEROS Y ATRIBUCIÓN
+   Algunas capacidades de diseño están inspiradas en nanoMuse
    (https://github.com/nano-muse/nanoMuse, GPL-3.0-or-later). No se copió
-   código de dicho proyecto: cada capacidad fue reescrita desde cero. Las
-   marcas de terceros pertenecen a sus respectivos titulares.
+   código de dicho proyecto: cada capacidad fue reescrita desde cero en Kotlin.
+   Los modelos 3D, avatares externos (por ejemplo, catálogos VRM/GLB), marcas
+   y bibliotecas de terceros (Android/Jetpack, Filament, Firebase, etc.)
+   pertenecen a sus respectivos titulares y se rigen por sus propias licencias.
 
 ---
 
