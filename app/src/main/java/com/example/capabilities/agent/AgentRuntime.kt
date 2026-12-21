@@ -1,0 +1,301 @@
+package com.example.capabilities.agent
+
+import android.util.Log
+import com.example.capabilities.models.ModelClusterHealthManager
+import com.example.capabilities.models.RegisteredModel
+import com.example.data.BodyAwarenessSnapshot
+import com.example.data.BrainTurnResult
+import com.example.data.GeminiRestClient
+import com.example.data.MurBrainRepository
+import com.example.domain.BrainMode
+import com.example.domain.ChatMessage
+import com.example.domain.GeminiApiConfig
+import com.example.domain.MoodState
+import com.example.domain.OpenAiApiConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+private const val AGENT_RUNTIME_TAG = "DefaultAgentRuntime"
+
+/**
+ * Petición de una vuelta completa del agente.
+ *
+ * Es el contrato único que cualquier runtime debe satisfacer: la UI construye un
+ * [AgentTurnRequest] y solo conoce [AgentRuntime].
+ */
+data class AgentTurnRequest(
+    val userText: String,
+    val history: List<ChatMessage>,
+    val moodState: MoodState,
+    val bodyState: BodyAwarenessSnapshot,
+    val mode: BrainMode,
+    val geminiConfig: GeminiApiConfig = GeminiApiConfig(),
+    val openAiConfig: OpenAiApiConfig = OpenAiApiConfig(),
+    val origin: TurnOrigin = TurnOrigin.USER,
+    val forceTools: Boolean = false,
+)
+
+/**
+ * Puente de agente: la fachada estable detrás de la cual vive el enrutador de modelos.
+ */
+interface AgentRuntime {
+
+    suspend fun runTurn(
+        request: AgentTurnRequest,
+        onNarration: (String) -> Unit = {},
+        onToolExecuted: (String) -> Unit = {},
+    ): BrainTurnResult
+}
+
+/**
+ * Contrato mínimo de cerebro que consume [DefaultAgentRuntime], implementado por
+ * [MurBrainRepository] en producción y sustituible en pruebas unitarias del enrutador.
+ */
+interface CognitiveBackend {
+    suspend fun askGemini(
+        config: GeminiApiConfig = GeminiApiConfig(),
+        userText: String,
+        history: List<ChatMessage>,
+        moodState: MoodState,
+        bodyState: BodyAwarenessSnapshot,
+        onNarration: (String) -> Unit = {},
+        onToolExecuted: (String) -> Unit = {},
+    ): BrainTurnResult
+
+    suspend fun askOpenAiCompatible(
+        config: OpenAiApiConfig,
+        userText: String,
+        history: List<ChatMessage>,
+        moodState: MoodState,
+        bodyState: BodyAwarenessSnapshot,
+        onToolExecuted: (String) -> Unit = {},
+    ): BrainTurnResult
+
+    /**
+     * Ejecuta una ruta concreta seleccionada por [ModelRouter.routeTurnCandidates]
+     * tratando a todos los proveedores configurados como pares por nivel y salud.
+     */
+    suspend fun askRoutedModel(
+        route: ModelRouter.RouteChoice,
+        tier: TaskComplexityTier,
+        geminiConfig: GeminiApiConfig,
+        openAiConfig: OpenAiApiConfig,
+        userText: String,
+        history: List<ChatMessage>,
+        moodState: MoodState,
+        bodyState: BodyAwarenessSnapshot,
+        onNarration: (String) -> Unit = {},
+        onToolExecuted: (String) -> Unit = {},
+    ): BrainTurnResult = when (route.mode) {
+        BrainMode.GEMINI -> askGemini(
+            config = geminiConfig.copy(selectedModel = route.modelId),
+            userText = userText,
+            history = history,
+            moodState = moodState,
+            bodyState = bodyState,
+            onNarration = onNarration,
+            onToolExecuted = onToolExecuted,
+        )
+
+        BrainMode.OPENAI_COMPATIBLE -> askOpenAiCompatible(
+            config = openAiConfig.copy(selectedModel = route.modelId),
+            userText = userText,
+            history = history,
+            moodState = moodState,
+            bodyState = bodyState,
+            onToolExecuted = onToolExecuted,
+        )
+
+        BrainMode.LOCAL -> stubDirector(userText)
+    }
+
+    fun stubDirector(input: String): BrainTurnResult
+}
+
+/**
+ * Runtime conversacional con enrutador multi-proveedor y bucle causal de verificación (Reflexion):
+ * - Evalúa complejidad ([ComplexityClassifier]: T0/T1/T2) y enruta entre pares Gemini + OpenAI/NVIDIA.
+ * - Exige causalidad ("sin efecto no hay causa"): tras cada turno verifica con
+ *   [ActionGroundingVerifier] si MUR afirmó o debía actuar sin efecto real o tras errores técnicos,
+ *   lanzando automáticamente una ronda de reflexión con todas las herramientas habilitadas antes
+ *   de aceptar la respuesta.
+ */
+class DefaultAgentRuntime(
+    private val brain: CognitiveBackend,
+    private val healthManager: ModelClusterHealthManager? = null,
+    private val registeredModelsProvider: suspend () -> List<RegisteredModel> = { emptyList() },
+) : AgentRuntime {
+
+    override suspend fun runTurn(
+        request: AgentTurnRequest,
+        onNarration: (String) -> Unit,
+        onToolExecuted: (String) -> Unit,
+    ): BrainTurnResult {
+        if (request.mode == BrainMode.LOCAL) {
+            return brain.stubDirector(request.userText)
+        }
+
+        val isAgentEval = request.origin == TurnOrigin.AGENT
+        val forceInitialTools = request.forceTools || isAgentEval ||
+            ActionGroundingVerifier.looksLikeActionRequest(request.userText)
+
+        val firstResult = executeRoutedAttempt(
+            request = request,
+            turnPrompt = request.userText,
+            forceTools = forceInitialTools,
+            onNarration = onNarration,
+            onToolExecuted = onToolExecuted,
+        )
+
+        val firstVerdict = ActionGroundingVerifier.verifyTurn(
+            inputText = request.userText,
+            replyText = firstResult.director.reply,
+            becauseText = firstResult.director.porque,
+            executedEffects = firstResult.executedEffects,
+            toolsUsed = firstResult.toolsUsed,
+            isAgentEvaluation = isAgentEval,
+        )
+
+        if (firstVerdict is GroundingVerdict.Passed) {
+            return firstResult
+        }
+
+        val needsReflexion = firstVerdict as GroundingVerdict.NeedsReflexion
+        Log.i(AGENT_RUNTIME_TAG, "ActionGroundingVerifier triggered Reflexion: ${needsReflexion.reason}")
+        onNarration("Verificando efectos reales…")
+
+        val reflexionResult = executeRoutedAttempt(
+            request = request,
+            turnPrompt = needsReflexion.critiquePrompt,
+            forceTools = true,
+            onNarration = onNarration,
+            onToolExecuted = onToolExecuted,
+        )
+
+        val mergedTools = (firstResult.toolsUsed + reflexionResult.toolsUsed).distinct()
+        val mergedEffects = firstResult.executedEffects + reflexionResult.executedEffects
+        val secondVerdict = ActionGroundingVerifier.verifyTurn(
+            inputText = request.userText,
+            replyText = reflexionResult.director.reply,
+            becauseText = reflexionResult.director.porque,
+            executedEffects = mergedEffects,
+            toolsUsed = mergedTools,
+            isAgentEvaluation = isAgentEval,
+        )
+
+        if (secondVerdict is GroundingVerdict.Passed) {
+            return reflexionResult.copy(
+                toolsUsed = mergedTools,
+                executedEffects = mergedEffects,
+            )
+        }
+
+        val unresolved = secondVerdict as GroundingVerdict.NeedsReflexion
+        val groundedReply = ActionGroundingVerifier.enforceHonestFallback(
+            replyText = reflexionResult.director.reply,
+            executedEffects = mergedEffects,
+            verdict = unresolved,
+        )
+        return reflexionResult.copy(
+            director = reflexionResult.director.copy(
+                reply = groundedReply,
+                porque = "Verificación causal: ${unresolved.reason.take(140)}",
+            ),
+            toolsUsed = mergedTools,
+            executedEffects = mergedEffects,
+        )
+    }
+
+    private suspend fun executeRoutedAttempt(
+        request: AgentTurnRequest,
+        turnPrompt: String,
+        forceTools: Boolean,
+        onNarration: (String) -> Unit,
+        onToolExecuted: (String) -> Unit,
+    ): BrainTurnResult {
+        val assessment = ComplexityClassifier.classify(turnPrompt)
+        val effectiveTier = if (request.origin == TurnOrigin.AGENT && assessment.tier == TaskComplexityTier.FAST) {
+            TaskComplexityTier.STANDARD
+        } else {
+            assessment.tier
+        }
+        val requireTools = forceTools || effectiveTier != TaskComplexityTier.FAST
+
+        val routes = ModelRouter.routeTurnCandidates(
+            userText = turnPrompt,
+            preferredMode = request.mode,
+            geminiConfig = request.geminiConfig,
+            openAiConfig = request.openAiConfig,
+            registeredModels = runCatching { registeredModelsProvider() }.getOrDefault(emptyList()),
+            healthMap = healthManager?.snapshotMap().orEmpty(),
+            requireTools = requireTools,
+        )
+
+        if (routes.isEmpty()) {
+            throw IllegalStateException(
+                "Configura al menos una API Key de Gemini o un proveedor OpenAI/NVIDIA con modelo disponible en Ajustes.",
+            )
+        }
+
+        val attemptQueue = if (routes.size == 1) {
+            listOf(routes.first(), routes.first())
+        } else {
+            routes
+        }
+
+        var lastError: Exception? = null
+        val errorsSummary = mutableListOf<String>()
+
+        for ((index, route) in attemptQueue.withIndex()) {
+            if (index > 0) {
+                val isSameSingleRoute = routes.size == 1
+                if (isSameSingleRoute) {
+                    delay(450L)
+                }
+                val shortName = route.modelId.substringAfterLast('/')
+                onNarration("Reenrutando (${effectiveTier.labelEs}) → ${route.providerLabel} ($shortName)…")
+            }
+
+            try {
+                val res = brain.askRoutedModel(
+                    route = route,
+                    tier = effectiveTier,
+                    geminiConfig = request.geminiConfig,
+                    openAiConfig = request.openAiConfig,
+                    userText = turnPrompt,
+                    history = request.history,
+                    moodState = request.moodState,
+                    bodyState = request.bodyState.copy(forceTools = forceTools),
+                    onNarration = onNarration,
+                    onToolExecuted = onToolExecuted,
+                )
+                return res.copy(
+                    modelUsed = "${route.providerLabel} · ${res.modelUsed} · ${effectiveTier.labelEs}",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val shortMsg = e.message?.lineSequence()?.firstOrNull()?.take(90) ?: "error"
+                errorsSummary += "${route.providerLabel}/${route.modelId.substringAfterLast('/')}: $shortMsg"
+                Log.w(
+                    AGENT_RUNTIME_TAG,
+                    "Route ${route.providerLabel}/${route.modelId} failed on turn (${effectiveTier.labelEs}): $shortMsg",
+                    e,
+                )
+                val msgLower = shortMsg.lowercase()
+                val isKeyInvalid = "401" in msgLower || "api key inválida" in msgLower || "falta configurar" in msgLower
+                if (isKeyInvalid && routes.none { it.mode != route.mode }) {
+                    throw e
+                }
+            }
+        }
+
+        val detail = errorsSummary.takeLast(3).joinToString(" | ")
+        throw IllegalStateException(
+            "Ningún modelo del enrutador pudo completar el turno (${effectiveTier.labelEs}): $detail",
+            lastError,
+        )
+    }
+}
+

@@ -1,0 +1,8 @@
+{
+  "name": "MUR",
+  "description": "MUR · presencia digital: avatar expresivo con voz, mirada, estado de ánimo y lip-sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

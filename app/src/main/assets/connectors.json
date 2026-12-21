@@ -1,0 +1,47 @@
+[
+  {
+    "id": "github",
+    "name": "GitHub",
+    "description": "Repos, issues, PRs y acciones de GitHub desde la conversación.",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "auth": "oauth",
+    "risk": "moderate",
+    "docsUrl": "https://github.com/features/copilot/mcp-server"
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "description": "Páginas, bases de datos y búsqueda en tu workspace de Notion.",
+    "url": "https://mcp.notion.com/mcp",
+    "auth": "oauth",
+    "risk": "moderate",
+    "docsUrl": "https://developers.notion.com/docs/mcp"
+  },
+  {
+    "id": "stripe",
+    "name": "Stripe",
+    "description": "Clientes, pagos y suscripciones de tu cuenta Stripe.",
+    "url": "https://mcp.stripe.com",
+    "auth": "oauth",
+    "risk": "sensitive",
+    "docsUrl": "https://docs.stripe.com/mcp"
+  },
+  {
+    "id": "atlassian",
+    "name": "Atlassian",
+    "description": "Jira y Confluence: issues, páginas y planes.",
+    "url": "https://mcp.atlassian.com/v1/sse",
+    "auth": "oauth",
+    "risk": "moderate",
+    "docsUrl": "https://www.atlassian.com/platform/remote-mcp-server"
+  },
+  {
+    "id": "generic-http",
+    "name": "Servidor MCP propio",
+    "description": "Cualquier servidor MCP por HTTP con token: pega su URL y tu token.",
+    "url": "",
+    "auth": "key",
+    "risk": "moderate",
+    "docsUrl": "https://modelcontextprotocol.io"
+  }
+]

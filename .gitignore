@@ -1,0 +1,20 @@
+node_modules/
+.env
+*.log
+__pycache__/
+*.pyc
+# Ancladas a la raíz: sin el "/" inicial estas reglas se comían también
+# app/src/main/java/com/example/data/ (código fuente) y skills/.
+/backups/
+/data/
+/research/
+/skills/
+
+# Android / Gradle
+local.properties
+.gradle/
+build/
+*.apk
+*.aab
+.idea/
+.DS_Store

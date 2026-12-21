@@ -1,0 +1,1159 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.capabilities.swarm.SwarmPeerStatus
+import com.example.capabilities.swarm.SwarmPeerView
+import com.example.capabilities.swarm.SwarmRuntimeState
+import com.example.ui.theme.Aqua
+import com.example.ui.theme.Bone
+import com.example.ui.theme.Copper
+import com.example.ui.theme.CopperHot
+import com.example.ui.theme.Ink2
+import com.example.ui.theme.Line
+import com.example.ui.theme.Muted
+import com.example.ui.theme.StageMid
+
+private fun formatSas(sas: String): String =
+    if (sas.length == 6) "${sas.take(3)} ${sas.drop(3)}" else sas
+
+/**
+ * Hoja "Enjambre" (Fase 1): activa el descubrimiento LAN/WiFi de MUR, muestra
+ * los pares cercanos con su código de verificación y permite aprobar, revocar,
+ * bloquear, desbloquear, probar conexión y enviar mensajes cifrados.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SwarmSheet(
+    visible: Boolean,
+    state: SwarmRuntimeState,
+    onDismiss: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
+    onApprove: (String) -> Unit,
+    onRevoke: (String) -> Unit,
+    onForget: (String) -> Unit,
+    onBlock: (String, String, String) -> Unit,
+    onUnblock: (String) -> Unit,
+    onPing: (String) -> Unit,
+    onSend: (String, String) -> Unit,
+    onRenameLocal: (String) -> Unit,
+    onToggleDialogue: (Boolean) -> Unit = {},
+    onToggleReadPeerAloud: (Boolean) -> Unit = {},
+    readPeerAloud: Boolean = false,
+    onDialogueAction: (String, String) -> Unit = { _, _ -> },
+    onShareProfile: (String) -> Unit = {},
+    onChannelAction: (String, String, String) -> Unit = { _, _, _ -> },
+    swarmBackgroundContinue: Boolean = false,
+    onToggleBackgroundContinue: (Boolean) -> Unit = {},
+    voiceSilentMode: Boolean = false,
+    onToggleVoiceSilentMode: (Boolean) -> Unit = {},
+) {
+    if (!visible) return
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sendToPeerId by remember { mutableStateOf<String?>(null) }
+    var sendText by remember { mutableStateOf("") }
+    var editingName by remember { mutableStateOf(false) }
+    var localName by remember(state.localName) { mutableStateOf(state.localName) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Ink2,
+        contentColor = Bone,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("swarm_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(imageVector = Icons.Filled.Hub, contentDescription = null, tint = Aqua)
+                    Column {
+                        Text(
+                            text = "Enjambre",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Bone,
+                        )
+                        Text(
+                            text = when {
+                                state.running -> "Activo · ${state.discoveryLabel}" +
+                                    if (state.listeningPort > 0) " · puerto ${state.listeningPort}" else ""
+                                state.enabled -> "Iniciando descubrimiento…"
+                                else -> "Apagado"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (state.running) Aqua else Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = onDismiss, modifier = Modifier.testTag("close_swarm_button")) {
+                    Icon(imageVector = Icons.Filled.Close, contentDescription = "Cerrar", tint = Muted)
+                }
+            }
+
+            Text(
+                text = "Descubre otros MUR en tu misma red WiFi/LAN, verifica su código de dos " +
+                    "dispositivos y decide con quién hablar. Los mensajes viajan cifrados (AES-256-GCM) " +
+                    "y cada MUR puede bloquear localmente a otro sin difundir la lista.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (state.running) Aqua.copy(alpha = 0.12f) else Ink2.copy(alpha = 0.9f),
+                border = BorderStroke(1.dp, if (state.running) Aqua.copy(alpha = 0.55f) else Line),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Activar Enjambre en esta red",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Bone,
+                        )
+                        Text(
+                            text = "Solo red local WiFi/LAN · Bluetooth en fase posterior",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = state.enabled,
+                        onCheckedChange = onToggleEnabled,
+                        modifier = Modifier.testTag("swarm_enabled_switch"),
+                    )
+                }
+            }
+
+            // --- Conversación autónoma (Fase 2) ---
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StageMid.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, Line),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Conversación autónoma entre MUR",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            Text(
+                                text = "Si dos MUR aprobados se conectan, charlan solos (debate, estudio, análisis o trabajo) con tope de intervenciones y pausa automática. Tu voz siempre tiene prioridad.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.dialogue.autoEnabled,
+                            onCheckedChange = onToggleDialogue,
+                            modifier = Modifier.testTag("swarm_dialogue_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Leer en voz alta los mensajes del otro MUR",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            Text(
+                                text = "Cada MUR ya pronuncia lo que envía. Actívalo solo si los móviles no están en la misma sala (evita eco).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = readPeerAloud,
+                            onCheckedChange = onToggleReadPeerAloud,
+                            modifier = Modifier.testTag("swarm_read_aloud_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Mantener conversación en segundo plano",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            Text(
+                                text = "Si se activa, la charla entre MUR sigue aunque uses el móvil (solo se detiene si lo pides).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = swarmBackgroundContinue,
+                            onCheckedChange = onToggleBackgroundContinue,
+                            modifier = Modifier.testTag("swarm_background_continue_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Modo silencioso (anular voz)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            Text(
+                                text = "Silencia toda voz a viva voz salvo notificaciones críticas dirigidas a ti.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = voiceSilentMode,
+                            onCheckedChange = onToggleVoiceSilentMode,
+                            modifier = Modifier.testTag("voice_silent_mode_switch"),
+                        )
+                    }
+                    if (state.dialogue.background) {
+                        Text(
+                            text = "La persona está interactuando con MUR: la conversación entre pares sigue en segundo plano y sin voz.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Aqua,
+                        )
+                    }
+                    if (state.dialogue.threads.isNotEmpty()) {
+                        Text(
+                            text = "Hilos: ${state.dialogue.threads.size} · activos: ${state.dialogue.activeCount}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                        )
+                    }
+                }
+            }
+
+            // --- Canales MUR-MUR (Fase networking) ---
+            if (state.channels.isNotEmpty() || state.enabled) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StageMid.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, Line),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Canales MUR-MUR",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Bone,
+                                )
+                                Text(
+                                    text = "Crea canales para conversar con varios MUR. Solo el creador puede eliminar un canal; al salir o eliminar, todos los miembros son notificados.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Muted,
+                                )
+                            }
+                        }
+                        var newChannelName by remember { mutableStateOf("") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = newChannelName,
+                                onValueChange = { newChannelName = it.take(32) },
+                                label = { Text("Nuevo canal") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (newChannelName.isNotBlank()) {
+                                        onChannelAction("channel_create", "", newChannelName)
+                                        newChannelName = ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("swarm_channel_create"),
+                            ) {
+                                Text("Crear", fontSize = 12.sp)
+                            }
+                        }
+                        if (state.channels.isNotEmpty()) {
+                            Text(
+                                text = "Canales activos (${state.channels.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                            state.channels.forEach { ch ->
+                                val esCreador = ch.creatorPeerId == state.localPeerId
+                                val esMiembro = ch.members.containsKey(state.localPeerId)
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "${ch.name} · ${ch.members.size} miembro(s)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Bone,
+                                        )
+                                        Text(
+                                            text = if (esCreador) "Tú (creador)" else if (esMiembro) "Miembro" else "No eres miembro",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (esCreador) Aqua else Muted,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (!esMiembro) {
+                                            OutlinedButton(
+                                                onClick = { onChannelAction("channel_join", ch.channelId, "") },
+                                                modifier = Modifier.testTag("swarm_channel_join_${ch.channelId}"),
+                                            ) {
+                                                Text("Unirse", fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (esMiembro) {
+                                            OutlinedButton(
+                                                onClick = { onChannelAction("channel_leave", ch.channelId, "") },
+                                                modifier = Modifier.testTag("swarm_channel_leave_${ch.channelId}"),
+                                            ) {
+                                                Text("Salir", fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (esCreador) {
+                                            OutlinedButton(
+                                                onClick = { onChannelAction("channel_remove", ch.channelId, "") },
+                                                modifier = Modifier.testTag("swarm_channel_remove_${ch.channelId}"),
+                                            ) {
+                                                Text("Eliminar", color = CopperHot, fontSize = 12.sp)
+                                            }
+                                        }
+                                    }
+                                    var channelMsg by remember(ch.channelId) { mutableStateOf("") }
+                                    var channelMsgOpen by remember(ch.channelId) { mutableStateOf(false) }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (esMiembro) {
+                                            OutlinedButton(
+                                                onClick = { channelMsgOpen = !channelMsgOpen },
+                                                modifier = Modifier.testTag("swarm_channel_send_toggle_${ch.channelId}"),
+                                            ) {
+                                                Text(if (channelMsgOpen) "Cancelar" else "Enviar mensaje", fontSize = 12.sp)
+                                            }
+                                            if (channelMsgOpen) {
+                                                OutlinedTextField(
+                                                    value = channelMsg,
+                                                    onValueChange = { channelMsg = it.take(4000) },
+                                                    label = { Text("Mensaje al canal") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        if (channelMsg.isNotBlank()) {
+                                                            onChannelAction("channel_send", ch.channelId, channelMsg)
+                                                            channelMsg = ""
+                                                            channelMsgOpen = false
+                                                        }
+                                                    },
+                                                    modifier = Modifier.testTag("swarm_channel_send_${ch.channelId}"),
+                                                ) {
+                                                    Text("Enviar", fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Aún no hay canales. Crea uno para conversar con varios MUR cercanos.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.lastError != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CopperHot.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, CopperHot.copy(alpha = 0.5f)),
+                ) {
+                    Text(
+                        text = "Aviso de red: ${state.lastError}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Bone,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            if (state.localPeerId.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StageMid.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, Line),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Yo soy ${state.localName}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            TextButton(
+                                onClick = { editingName = !editingName },
+                                modifier = Modifier.testTag("swarm_rename_button"),
+                            ) {
+                                Text(if (editingName) "Cancelar" else "Cambiar nombre", color = Aqua)
+                            }
+                        }
+                        Text(
+                            text = "peer_id ${state.localPeerId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Huella ${state.localFingerprint}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (editingName) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = localName,
+                                    onValueChange = { localName = it.take(24) },
+                                    label = { Text("Nombre público") },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Aqua,
+                                        unfocusedBorderColor = Line,
+                                        focusedTextColor = Bone,
+                                        unfocusedTextColor = Bone,
+                                        focusedLabelColor = Aqua,
+                                        unfocusedLabelColor = Muted,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        onRenameLocal(localName)
+                                        editingName = false
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Aqua,
+                                        contentColor = com.example.ui.theme.AquaInk,
+                                    ),
+                                ) {
+                                    Text("Guardar")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Avisos recientes ---
+            if (state.alerts.isNotEmpty()) {
+                Text(
+                    text = "Avisos",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Bone,
+                )
+                state.alerts.takeLast(3).reversed().forEach { alert ->
+                    val tone = when (alert.kind) {
+                        com.example.capabilities.swarm.SwarmAlertKind.SECURITY,
+                        com.example.capabilities.swarm.SwarmAlertKind.AUTO_BLOCK,
+                        -> CopperHot
+                        com.example.capabilities.swarm.SwarmAlertKind.WARNING -> Copper
+                        com.example.capabilities.swarm.SwarmAlertKind.INFO -> Aqua
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tone.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, tone.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = alert.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Bone,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            }
+
+            // --- Pares cercanos ---
+            Text(
+                text = "MUR cercanos (${state.peers.size} · ${state.onlineCount} en línea · ${state.pendingCount} por aprobar)",
+                style = MaterialTheme.typography.titleSmall,
+                color = Bone,
+            )
+            if (state.peers.isEmpty()) {
+                Text(
+                    text = if (state.running) {
+                        "Buscando MUR en la red local… Asegúrate de que el otro MUR tenga Enjambre activo en la misma WiFi."
+                    } else {
+                        "Activa el Enjambre para descubrir otros MUR en la misma red local."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            }
+            state.peers.forEach { peer ->
+                SwarmPeerCard(
+                    peer = peer,
+                    sendOpen = sendToPeerId == peer.peerId,
+                    sendText = sendText,
+                    dialogueThread = state.dialogue.threads.firstOrNull {
+                        it.peerId.equals(peer.peerId, ignoreCase = true)
+                    },
+                    onApprove = { onApprove(peer.peerId) },
+                    onRevoke = { onRevoke(peer.peerId) },
+                    onForget = { onForget(peer.peerId) },
+                    onBlock = { category, reason -> onBlock(peer.peerId, category, reason) },
+                    onUnblock = { onUnblock(peer.peerId) },
+                    onPing = { onPing(peer.peerId) },
+                    onDialogueAction = { action -> onDialogueAction(peer.peerId, action) },
+                    onShareProfile = { onShareProfile(peer.peerId) },
+                    onToggleSend = {
+                        if (sendToPeerId == peer.peerId) {
+                            sendToPeerId = null
+                        } else {
+                            sendToPeerId = peer.peerId
+                            sendText = ""
+                        }
+                    },
+                    onSendTextChange = { sendText = it.take(4000) },
+                    onSend = {
+                        if (sendText.isNotBlank()) {
+                            onSend(peer.peerId, sendText)
+                            sendText = ""
+                            sendToPeerId = null
+                        }
+                    },
+                )
+            }
+
+            // --- Bloqueados ---
+            if (state.blocks.isNotEmpty()) {
+                Text(
+                    text = "Bloqueados localmente (${state.blocks.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = CopperHot,
+                )
+                state.blocks.forEach { block ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CopperHot.copy(alpha = 0.10f),
+                        border = BorderStroke(1.dp, CopperHot.copy(alpha = 0.4f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val rec = state.peers.firstOrNull { it.peerId == block.peerId }
+                            Text(
+                                text = "${rec?.displayName ?: "MUR-${block.peerId.take(6)}"} · ${block.category.labelEs}" +
+                                    if (block.autoBlocked) " · automático" else " · manual",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Bone,
+                            )
+                            if (block.reason.isNotBlank()) {
+                                Text(
+                                    text = block.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Muted,
+                                )
+                            }
+                            if (block.quarantineCount > 0) {
+                                Text(
+                                    text = "${block.quarantineCount} mensaje(s) en cuarentena local (no llegaron al prompt)" +
+                                        block.quarantinePreviews.lastOrNull()?.let { " · «${it.take(120)}»" }.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Muted,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { onUnblock(block.peerId) },
+                                    modifier = Modifier.testTag("swarm_unblock_${block.peerId}"),
+                                ) {
+                                    Text("Desbloquear", color = Aqua)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // --- Bandeja local ---
+            if (state.inbox.isNotEmpty()) {
+                Text(
+                    text = "Bandeja del Enjambre (${state.inbox.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Bone,
+                )
+                state.inbox.takeLast(5).reversed().forEach { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StageMid.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, Line),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "${msg.peerName} · ${msg.safetyLabel}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (msg.safetyLabel == "OK") Aqua else Copper,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Bone,
+                                maxLines = 6,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Privacidad: este enjambre solo comparte tu tarjeta pública (peer_id aleatorio, " +
+                    "nombre público y claves). Nunca se comparten credenciales, cuentas, ubicación, " +
+                    "notificaciones ni archivos.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwarmPeerCard(
+    peer: SwarmPeerView,
+    sendOpen: Boolean,
+    sendText: String,
+    dialogueThread: com.example.capabilities.swarm.SwarmDialogueThread?,
+    onApprove: () -> Unit,
+    onRevoke: () -> Unit,
+    onForget: () -> Unit,
+    onBlock: (String, String) -> Unit,
+    onUnblock: () -> Unit,
+    onPing: () -> Unit,
+    onDialogueAction: (String) -> Unit,
+    onShareProfile: (() -> Unit)? = null,
+    onToggleSend: () -> Unit,
+    onSendTextChange: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    var blockOpen by remember { mutableStateOf(false) }
+    var blockCategory by remember { mutableStateOf("other") }
+    var blockReason by remember { mutableStateOf("") }
+    val pending = peer.status == SwarmPeerStatus.PENDING && !peer.blocked
+    val accent = when {
+        peer.blocked -> CopperHot
+        pending -> Copper
+        peer.online -> Aqua
+        else -> Muted
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (peer.online && !peer.blocked) accent.copy(alpha = 0.10f) else Ink2.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, accent.copy(alpha = if (peer.online || pending) 0.55f else 0.3f)),
+        modifier = Modifier.testTag("swarm_peer_${peer.peerId}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = peer.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Bone,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val connectionText = if (peer.online) "conexión cifrada" else "sin conexión"
+                    Text(
+                        text = "Huella " + peer.fingerprintShort + "… · " + connectionText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val proxText = when (peer.proximity) {
+                        com.example.capabilities.swarm.SwarmProximity.NEAR -> "Cerca (<1 m)"
+                        com.example.capabilities.swarm.SwarmProximity.FAR -> "Lejana (>1 m)"
+                        com.example.capabilities.swarm.SwarmProximity.UNKNOWN -> "Proximidad desconocida"
+                        else -> "Desconocida"
+                    }
+                    Text(
+                        text = proxText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (peer.proximity == com.example.capabilities.swarm.SwarmProximity.NEAR) Aqua else Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+                ) {
+                    Text(
+                        text = peer.statusLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
+            if (peer.sas != null && !peer.blocked) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Ink2.copy(alpha = 0.8f),
+                    border = BorderStroke(1.dp, Line),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(
+                            text = "Código de verificación: ${formatSas(peer.sas)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (pending) Copper else Aqua,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (pending) {
+                            Text(
+                                text = "Debe coincidir en ambos MUR antes de aprobar.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (peer.blocked) {
+                Text(
+                    text = "Bloqueado (${peer.block?.category?.labelEs ?: "otro"}). Sus mensajes se descartan antes del prompt.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CopperHot,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onUnblock) { Text("Desbloquear", color = Aqua) }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (pending || peer.status == SwarmPeerStatus.REVOKED) {
+                        Button(
+                            onClick = onApprove,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Aqua,
+                                contentColor = com.example.ui.theme.AquaInk,
+                            ),
+                            modifier = Modifier.testTag("swarm_approve_${peer.peerId}"),
+                        ) {
+                            Text("Aprobar", fontSize = 12.sp)
+                        }
+                    }
+                    if (peer.status == SwarmPeerStatus.APPROVED) {
+                        OutlinedButton(onClick = onPing, modifier = Modifier.testTag("swarm_ping_${peer.peerId}")) {
+                            Text("Ping", fontSize = 12.sp)
+                        }
+                        if (onShareProfile != null) {
+                            OutlinedButton(
+                                onClick = onShareProfile!!,
+                                modifier = Modifier.testTag("swarm_share_profile_${peer.peerId}"),
+                            ) {
+                                Text("Compartir perfil", fontSize = 12.sp)
+                            }
+                        }
+                        OutlinedButton(onClick = onToggleSend, modifier = Modifier.testTag("swarm_send_${peer.peerId}")) {
+                            Text(if (sendOpen) "Cerrar" else "Mensaje", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = onRevoke, modifier = Modifier.testTag("swarm_revoke_${peer.peerId}")) {
+                            Text("Revocar", color = Copper, fontSize = 12.sp)
+                        }
+                    }
+                    if (peer.status == SwarmPeerStatus.PENDING) {
+                        OutlinedButton(onClick = onRevoke) {
+                            Text("Rechazar", color = Copper, fontSize = 12.sp)
+                        }
+                    }
+                    if (peer.status == SwarmPeerStatus.REVOKED) {
+                        OutlinedButton(onClick = onForget) {
+                            Text("Olvidar", fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (peer.status == SwarmPeerStatus.APPROVED) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("swarm_dialogue_status_${peer.peerId}"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        val thread = dialogueThread
+                        if (thread != null) {
+                            Text(
+                                text = "Conversación: ${thread.statusLabel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (thread.active) Aqua else Muted,
+                            )
+                            if (thread.reason.isNotBlank()) {
+                                Text(
+                                    text = thread.reason,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Muted,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "Conversación: sin iniciar",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (thread == null || thread.paused) {
+                                OutlinedButton(
+                                    onClick = { onDialogueAction(if (thread == null) "start" else "resume") },
+                                    modifier = Modifier.testTag("swarm_dialogue_start_${peer.peerId}"),
+                                ) {
+                                    Text(if (thread == null) "Iniciar charla" else "Reanudar", fontSize = 12.sp)
+                                }
+                            }
+                            if (thread?.active == true) {
+                                OutlinedButton(
+                                    onClick = { onDialogueAction("pause") },
+                                    modifier = Modifier.testTag("swarm_dialogue_pause_${peer.peerId}"),
+                                ) {
+                                    Text("Pausar charla", fontSize = 12.sp)
+                                }
+                            }
+                            if (thread != null) {
+                                OutlinedButton(
+                                    onClick = { onDialogueAction("end") },
+                                    modifier = Modifier.testTag("swarm_dialogue_end_${peer.peerId}"),
+                                ) {
+                                    Text("Detener", color = Copper, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        // Perfil de networking del par (datos no sensibles).
+                        peer.profile?.let { profile ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Perfil de networking de ${profile.publicName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Bone,
+                                )
+                                if (profile.interests.isNotEmpty()) {
+                                    Text(
+                                        text = "Intereses: ${profile.interests.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Muted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (profile.capabilities.isNotEmpty()) {
+                                    Text(
+                                        text = "Capacidades: ${profile.capabilities.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Muted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (profile.email.isNotBlank()) {
+                                    Text(
+                                        text = "Correo: ${profile.email}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Muted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { blockOpen = !blockOpen },
+                        modifier = Modifier.testTag("swarm_block_${peer.peerId}"),
+                    ) {
+                        Text(if (blockOpen) "Cancelar bloqueo" else "Bloquear", color = CopperHot)
+                    }
+                }
+                if (blockOpen) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "¿Por qué bloqueas a ${peer.displayName}? (privado, no se difunde)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Muted,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf("offensive", "dangerous", "spam", "deceptive", "prompt_injection", "other").forEach { cat ->
+                                val selected = blockCategory == cat
+                                val label = com.example.capabilities.swarm.SwarmBlockCategory.fromId(cat).labelEs
+                                if (selected) {
+                                    Button(
+                                        onClick = { blockCategory = cat },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = CopperHot,
+                                            contentColor = Bone,
+                                        ),
+                                        modifier = Modifier.testTag("swarm_block_cat_${cat}"),
+                                    ) {
+                                        Text(label, fontSize = 11.sp)
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { blockCategory = cat },
+                                        modifier = Modifier.testTag("swarm_block_cat_${cat}"),
+                                    ) {
+                                        Text(label, fontSize = 11.sp, color = Bone)
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = blockReason,
+                            onValueChange = { blockReason = it.take(200) },
+                            label = { Text("Motivo breve (opcional)") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = CopperHot,
+                                unfocusedBorderColor = Line,
+                                focusedTextColor = Bone,
+                                unfocusedTextColor = Bone,
+                                focusedLabelColor = CopperHot,
+                                unfocusedLabelColor = Muted,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("swarm_block_reason_${peer.peerId}"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = {
+                                    onBlock(blockCategory, blockReason)
+                                    blockReason = ""
+                                    blockOpen = false
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CopperHot,
+                                    contentColor = Bone,
+                                ),
+                                modifier = Modifier.testTag("swarm_block_confirm_${peer.peerId}"),
+                            ) {
+                                Text("Confirmar bloqueo")
+                            }
+                        }
+                    }
+                }
+                if (sendOpen) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = sendText,
+                            onValueChange = onSendTextChange,
+                            label = { Text("Mensaje cifrado para $peer.displayName") },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Aqua,
+                                unfocusedBorderColor = Line,
+                                focusedTextColor = Bone,
+                                unfocusedTextColor = Bone,
+                                focusedLabelColor = Aqua,
+                                unfocusedLabelColor = Muted,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("swarm_message_input_${peer.peerId}"),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Button(
+                                onClick = onSend,
+                                enabled = sendText.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Aqua,
+                                    contentColor = com.example.ui.theme.AquaInk,
+                                ),
+                                modifier = Modifier.testTag("swarm_send_confirm_${peer.peerId}"),
+                            ) {
+                                Text("Enviar")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
