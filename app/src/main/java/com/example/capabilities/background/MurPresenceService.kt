@@ -8,8 +8,11 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -21,6 +24,7 @@ import com.example.capabilities.sensors.MurSensorHub
 import com.example.capabilities.sensors.SensorPowerMode
 import com.example.capabilities.sensors.SensorReactionEngine
 import com.example.capabilities.sensors.StudioAwarenessFormatter
+import com.example.capabilities.swarm.SwarmHub
 import com.example.data.MurLocalStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +52,14 @@ class MurPresenceService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var collectorJob: Job? = null
     private var tickJob: Job? = null
+    private var swarmKeepAliveJob: Job? = null
     private var lastShakeNotifAtMs = 0L
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    @Volatile
+    private var swarmKeepAliveRequested = false
+    @Volatile
+    private var lastNotifStatus: String = ""
 
     private lateinit var sensorHub: MurSensorHub
     private lateinit var configStore: MurConfigStore
@@ -72,9 +83,14 @@ class MurPresenceService : Service() {
             return START_NOT_STICKY
         }
 
-        val notification = buildOngoingNotification(
-            contentText = StudioAwarenessFormatter.describeCompactStatus(sensorHub.snapshot.value),
-        )
+        val hub = SwarmHub.activeInstance
+        val swarmFlag = intent?.getBooleanExtra(EXTRA_SWARM_KEEPALIVE, false) == true ||
+            hub?.isSwarmDesiredOrRunning == true
+        swarmKeepAliveRequested = swarmFlag
+
+        val statusText = buildNotificationStatus(hub)
+        lastNotifStatus = statusText
+        val notification = buildOngoingNotification(contentText = statusText)
         runCatching {
             val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -82,20 +98,52 @@ class MurPresenceService : Service() {
                 0
             }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
-        }.onFailure {
+        }.onFailure { err ->
+            Log.e(TAG, "No se pudo iniciar MurPresenceService en primer plano", err)
             stopSelf()
             return START_NOT_STICKY
         }
 
         _running.value = true
-        sensorHub.setBackgroundPresenceFlag(true)
-        sensorHub.setPowerMode(SensorPowerMode.BACKGROUND_LOW_POWER)
+        if (swarmFlag) {
+            acquireSwarmLocks()
+        } else {
+            releaseSwarmLocks()
+        }
+        scope.launch {
+            val cfg = runCatching { configStore.current() }.getOrNull()
+            if (cfg != null && cfg.backgroundPresenceEnabled && cfg.sensorsEnabled) {
+                sensorHub.setBackgroundPresenceFlag(true)
+                sensorHub.setPowerMode(SensorPowerMode.BACKGROUND_LOW_POWER)
+            } else {
+                sensorHub.setBackgroundPresenceFlag(cfg?.backgroundPresenceEnabled == true)
+            }
+            if (cfg?.swarmEnabled == true) {
+                swarmKeepAliveRequested = true
+                acquireSwarmLocks()
+                val liveHub = SwarmHub.get(this@MurPresenceService)
+                runCatching { liveHub.applyConfig(cfg) }
+                runCatching { liveHub.ensureAlive() }
+                if (!liveHub.isSwarmDesiredOrRunning) {
+                    runCatching { liveHub.start() }
+                }
+            } else if (swarmFlag) {
+                swarmKeepAliveRequested = true
+                acquireSwarmLocks()
+                SwarmHub.activeInstance?.ensureAlive()
+            } else {
+                swarmKeepAliveRequested = false
+                releaseSwarmLocks()
+            }
+            updateOngoingNotification()
+        }
         startWorkers()
         return START_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+: dataSync tiene límite diario acumulado. Reprogramamos WorkManager y cerramos limpio.
+        Log.w(TAG, "MurPresenceService recibió onTimeout (fgsType=$fgsType)")
         scope.launch {
             runCatching { RoutineScheduler.rescheduleAll(this@MurPresenceService, RoutineEngine.get(this@MurPresenceService).store) }
         }
@@ -108,6 +156,8 @@ class MurPresenceService : Service() {
         _running.value = false
         collectorJob?.cancel()
         tickJob?.cancel()
+        swarmKeepAliveJob?.cancel()
+        releaseSwarmLocks()
         scope.cancel()
         if (sensorHub.snapshot.value.isBackground) {
             sensorHub.setPowerMode(SensorPowerMode.OFF)
@@ -172,10 +222,96 @@ class MurPresenceService : Service() {
                 }
             }
         }
+        if (swarmKeepAliveJob?.isActive != true) {
+            swarmKeepAliveJob = scope.launch {
+                while (isActive) {
+                    delay(SWARM_KEEPALIVE_INTERVAL_MS)
+                    val cfg = runCatching { configStore.current() }.getOrNull()
+                    val shouldKeepSwarm = cfg?.swarmEnabled == true ||
+                        SwarmHub.activeInstance?.isSwarmDesiredOrRunning == true ||
+                        swarmKeepAliveRequested
+                    if (shouldKeepSwarm) {
+                        acquireSwarmLocks()
+                        val hub = if (cfg?.swarmEnabled == true) {
+                            SwarmHub.get(this@MurPresenceService).also {
+                                if (!it.isSwarmDesiredOrRunning) runCatching { it.applyConfig(cfg) }
+                            }
+                        } else {
+                            SwarmHub.activeInstance
+                        }
+                        runCatching {
+                            if (hub != null && !hub.isSwarmDesiredOrRunning && cfg?.swarmEnabled == true) {
+                                hub.start()
+                            } else {
+                                hub?.ensureAlive()
+                            }
+                        }
+                    } else {
+                        releaseSwarmLocks()
+                    }
+                    updateOngoingNotification()
+                }
+            }
+        }
+    }
+
+    private fun acquireSwarmLocks() {
+        runCatching {
+            val existing = wakeLock
+            if (existing == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mur:swarm_presence")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            wakeLock?.let { lock ->
+                lock.acquire(WAKELOCK_TIMEOUT_MS)
+            }
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifi?.createWifiLock(mode, "mur:swarm_wifi")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            wifiLock?.let { lock ->
+                if (!lock.isHeld) lock.acquire()
+            }
+        }
+    }
+
+    private fun releaseSwarmLocks() {
+        runCatching {
+            wakeLock?.let { lock -> if (lock.isHeld) lock.release() }
+        }
+        wakeLock = null
+        runCatching {
+            wifiLock?.let { lock -> if (lock.isHeld) lock.release() }
+        }
+        wifiLock = null
+    }
+
+    private fun buildNotificationStatus(hub: SwarmHub?): String {
+        val swarmLine = if (swarmKeepAliveRequested || hub?.isSwarmDesiredOrRunning == true) {
+            hub?.compactNotificationStatus() ?: "Enjambre activo en segundo plano"
+        } else {
+            null
+        }
+        val sensorLine = StudioAwarenessFormatter.describeCompactStatus(sensorHub.snapshot.value)
+        return if (swarmLine != null) swarmLine else sensorLine
     }
 
     private fun stopPresence() {
         _running.value = false
+        swarmKeepAliveRequested = false
+        releaseSwarmLocks()
         if (sensorHub.snapshot.value.isBackground) {
             sensorHub.setPowerMode(SensorPowerMode.OFF)
         }
@@ -186,7 +322,9 @@ class MurPresenceService : Service() {
     private fun updateOngoingNotification() {
         val manager = NotificationManagerCompat.from(this)
         if (!manager.areNotificationsEnabled()) return
-        val status = StudioAwarenessFormatter.describeCompactStatus(sensorHub.snapshot.value)
+        val status = buildNotificationStatus(SwarmHub.activeInstance)
+        if (status == lastNotifStatus) return
+        lastNotifStatus = status
         runCatching { manager.notify(NOTIFICATION_ID, buildOngoingNotification(status)) }
     }
 
@@ -273,20 +411,28 @@ class MurPresenceService : Service() {
     }
 
     companion object {
+        private const val TAG = "MurPresenceService"
         const val CHANNEL_PRESENCE = "mur_background_presence"
         const val CHANNEL_SENSATION = "mur_studio_sensations"
         const val NOTIFICATION_ID = 4102
         const val SHAKE_NOTIFICATION_ID = 4103
         const val ACTION_STOP = "com.example.action.STOP_MUR_PRESENCE"
+        const val EXTRA_SWARM_KEEPALIVE = "com.example.extra.SWARM_KEEPALIVE"
         private const val MAINTENANCE_INTERVAL_MS = 15L * 60L * 1000L
+        private const val SWARM_KEEPALIVE_INTERVAL_MS = 30L * 1000L
+        private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
 
-        fun start(context: Context) {
-            val intent = Intent(context, MurPresenceService::class.java)
+        fun start(context: Context, swarmKeepAlive: Boolean = false) {
+            val intent = Intent(context, MurPresenceService::class.java).apply {
+                putExtra(EXTRA_SWARM_KEEPALIVE, swarmKeepAlive)
+            }
             runCatching {
                 ContextCompat.startForegroundService(context, intent)
+            }.onFailure { err ->
+                Log.e(TAG, "Fallo startForegroundService(swarmKeepAlive=$swarmKeepAlive)", err)
             }
         }
 

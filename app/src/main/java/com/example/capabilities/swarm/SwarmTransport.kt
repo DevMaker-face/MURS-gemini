@@ -54,6 +54,7 @@ class TcpSwarmStreamLink(private val socket: Socket) : SwarmStreamLink {
 
     override fun configureNoDelay() {
         runCatching { socket.tcpNoDelay = true }
+        runCatching { socket.keepAlive = true }
     }
 
     override fun close() {

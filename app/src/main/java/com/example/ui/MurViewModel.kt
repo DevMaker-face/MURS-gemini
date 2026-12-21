@@ -347,45 +347,8 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val contextAwarenessHub = com.example.capabilities.context.ContextAwarenessHub(application)
     private val sleepManager = com.example.capabilities.background.SleepRoutineManager(java.io.File(application.filesDir, "data"))
-    private val swarmHub = com.example.capabilities.swarm.SwarmHub(
-        context = application,
-        onNotice = { message -> showToast(message, 4500L) },
-        onPeerMessage = { peerId, peerName, text, safetyLabel, dialogue ->
-            viewModelScope.launch {
-                maybeSpeakIncomingSwarmMessage(peerId, text, dialogue)
-                enqueueSwarmPeerTurn(peerId, peerName, text, safetyLabel, dialogue)
-                // Notificar a la persona cuando el otro MUR le envía un mensaje que
-                // no es parte de una charla autónoma entre MUR o va dirigido a ella.
-                val trimmed = text.trim()
-                val directedToUser = !(dialogue.active && dialogue.autoReply) ||
-                    trimmed.contains("te solicita", ignoreCase = true) ||
-                    trimmed.contains("para tu usuario", ignoreCase = true) ||
-                    trimmed.contains("avísale a", ignoreCase = true) ||
-                    trimmed.contains("dile a tu usuario", ignoreCase = true)
-                if (directedToUser && trimmed.isNotBlank()) {
-                    val preview = trimmed.take(120)
-                    val notice = "El MUR de $peerName te dice: $preview"
-                    showToast(notice, 6000L)
-                    val urgent = trimmed.contains("urgente", ignoreCase = true) ||
-                        trimmed.contains("crític", ignoreCase = true) ||
-                        trimmed.contains("critic", ignoreCase = true) ||
-                        trimmed.contains("emergencia", ignoreCase = true)
-                    val category = if (urgent) TtsCategory.CRITICAL_USER_NOTIFICATION else TtsCategory.USER_NOTIFICATION
-                    if (_uiState.value.status == PresenceStatus.IDLE && !isUserForegroundNow() && canSpeakTts(category)) {
-                        speakReply(
-                            text = notice,
-                            emotion = Emotion.NEUTRAL,
-                            gestures = listOf(com.example.domain.GestureSpec(word = "aviso", name = "side", intensity = 0.7f)),
-                        )
-                    }
-                }
-            }
-        },
-        onDialogueStart = { peerId, peerName ->
-            viewModelScope.launch { enqueueSwarmDialogueStart(peerId, peerName) }
-        },
-        onDialogueSpoken = { peerId, text -> lastSwarmOutbound.set(peerId to text) },
-    )
+    private val swarmHub: com.example.capabilities.swarm.SwarmHub =
+        com.example.capabilities.swarm.SwarmHub.get(application)
     val swarmState: StateFlow<com.example.capabilities.swarm.SwarmRuntimeState> = swarmHub.state
     private val cameraAwarenessManager = com.example.capabilities.vision.CameraAwarenessManager(
         context = application,
@@ -486,6 +449,43 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 answer
             }
         }
+        swarmHub.attachCallbacks(
+            owner = this,
+            onNotice = { message -> showToast(message, 4500L) },
+            onPeerMessage = { peerId, peerName, text, safetyLabel, dialogue ->
+                viewModelScope.launch {
+                    maybeSpeakIncomingSwarmMessage(peerId, text, dialogue)
+                    enqueueSwarmPeerTurn(peerId, peerName, text, safetyLabel, dialogue)
+                    val trimmed = text.trim()
+                    val directedToUser = !(dialogue.active && dialogue.autoReply) ||
+                        trimmed.contains("te solicita", ignoreCase = true) ||
+                        trimmed.contains("para tu usuario", ignoreCase = true) ||
+                        trimmed.contains("avísale a", ignoreCase = true) ||
+                        trimmed.contains("dile a tu usuario", ignoreCase = true)
+                    if (directedToUser && trimmed.isNotBlank()) {
+                        val preview = trimmed.take(120)
+                        val notice = "El MUR de $peerName te dice: $preview"
+                        showToast(notice, 6000L)
+                        val urgent = trimmed.contains("urgente", ignoreCase = true) ||
+                            trimmed.contains("crític", ignoreCase = true) ||
+                            trimmed.contains("critic", ignoreCase = true) ||
+                            trimmed.contains("emergencia", ignoreCase = true)
+                        val category = if (urgent) TtsCategory.CRITICAL_USER_NOTIFICATION else TtsCategory.USER_NOTIFICATION
+                        if (_uiState.value.status == PresenceStatus.IDLE && !isUserForegroundNow() && canSpeakTts(category)) {
+                            speakReply(
+                                text = notice,
+                                emotion = Emotion.NEUTRAL,
+                                gestures = listOf(com.example.domain.GestureSpec(word = "aviso", name = "side", intensity = 0.7f)),
+                            )
+                        }
+                    }
+                }
+            },
+            onDialogueStart = { peerId, peerName ->
+                viewModelScope.launch { enqueueSwarmDialogueStart(peerId, peerName) }
+            },
+            onDialogueSpoken = { peerId, text -> lastSwarmOutbound.set(peerId to text) },
+        )
         guard.isAutonomousSwarmDialogueActive = { swarmHub.isDialogueTurnActive }
         viewModelScope.launch {
             val cfg = configStore.current()
@@ -559,22 +559,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 swarmReadPeerAloud = cfg.swarmReadPeerAloud
                 swarmBackgroundContinue = cfg.swarmBackgroundContinue
                 voiceSilentMode = cfg.voiceSilentMode
-                swarmHub.setDialogueAutoEnabled(cfg.swarmDialogueEnabled)
-                swarmHub.setBackgroundContinue(cfg.swarmBackgroundContinue)
-                swarmHub.configureTransports(
-                    bluetoothEnabled = cfg.swarmBluetoothEnabled,
-                    remoteEnabled = cfg.swarmRemoteEnabled,
-                    remoteProvider = com.example.capabilities.swarm.SwarmRemoteProvider.fromId(cfg.swarmRemoteProvider),
-                    relayUrl = cfg.swarmRelayUrl,
-                    mqttConfig = com.example.capabilities.swarm.MqttBrokerConfig.normalize(
-                        host = cfg.swarmMqttHost,
-                        port = cfg.swarmMqttPort,
-                        useTls = cfg.swarmMqttTls,
-                        username = cfg.swarmMqttUsername,
-                        password = cfg.swarmMqttPassword,
-                        topicPrefix = cfg.swarmMqttTopicPrefix,
-                    ) ?: com.example.capabilities.swarm.MqttBrokerConfig(),
-                )
+                swarmHub.applyConfig(cfg)
                 _uiState.update {
                     it.copy(
                         swarmDialogueEnabled = cfg.swarmDialogueEnabled,
@@ -583,7 +568,17 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                         voiceSilentMode = cfg.voiceSilentMode,
                     )
                 }
-                if (cfg.swarmEnabled) swarmHub.start() else swarmHub.stop()
+                if (cfg.swarmEnabled) {
+                    swarmHub.start()
+                    if (appInForeground) {
+                        MurPresenceService.start(getApplication(), swarmKeepAlive = true)
+                    }
+                } else {
+                    swarmHub.stop()
+                    if (!cfg.backgroundPresenceEnabled && MurPresenceService.running.value) {
+                        MurPresenceService.stop(getApplication())
+                    }
+                }
             }
         }
     }
@@ -592,6 +587,11 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSwarmEnabled(enabled: Boolean) {
         viewModelScope.launch { configStore.update { it.copy(swarmEnabled = enabled) } }
+        if (enabled && appInForeground) {
+            MurPresenceService.start(getApplication(), swarmKeepAlive = true)
+        } else if (!enabled && !_uiState.value.backgroundPresenceEnabled) {
+            MurPresenceService.stop(getApplication())
+        }
     }
 
     fun setSwarmBluetoothEnabled(enabled: Boolean) {
@@ -3975,6 +3975,16 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         sleepManager.markAwake()
         refreshNotificationAccess()
         sensorHub.refreshPermissions()
+        val keepSwarm = swarmState.value.enabled || swarmHub.isSwarmDesiredOrRunning
+        if (keepSwarm) {
+            runCatching { swarmHub.ensureAlive() }
+            // Inicia/asegura el servicio estando en primer plano para evitar restricciones Android 12-15.
+            MurPresenceService.start(getApplication(), swarmKeepAlive = true)
+        } else if (_uiState.value.backgroundPresenceEnabled) {
+            MurPresenceService.start(getApplication(), swarmKeepAlive = false)
+        } else if (MurPresenceService.running.value) {
+            MurPresenceService.stop(getApplication())
+        }
         viewModelScope.launch {
             runCatching { cameraAwarenessManager.refreshPermissionAndConfig(configStore.current()) }
             runCatching { contextAwarenessHub.refreshLocation(forceActiveFix = false) }
@@ -3994,7 +4004,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             com.example.capabilities.background.SwarmRecoveryWorker.enqueue(getApplication(), delaySeconds = 10L)
         }
         val cfg = _uiState.value
-        val keepSwarmAlive = swarmBackgroundContinue && swarmState.value.enabled
+        val keepSwarmAlive = swarmState.value.enabled || swarmHub.isSwarmDesiredOrRunning
         if (cfg.backgroundPresenceEnabled || keepSwarmAlive) {
             sensorHub.setPowerMode(
                 if (cfg.backgroundPresenceEnabled && cfg.sensorsEnabled) {
@@ -4003,7 +4013,9 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     SensorPowerMode.OFF
                 },
             )
-            MurPresenceService.start(getApplication())
+            if (!MurPresenceService.running.value) {
+                MurPresenceService.start(getApplication(), swarmKeepAlive = keepSwarmAlive)
+            }
         } else {
             sensorHub.setPowerMode(SensorPowerMode.OFF)
         }
@@ -4018,9 +4030,15 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(backgroundPresenceEnabled = next) }
         if (next) {
             showToast("Presencia en 2º plano activa: consumo mínimo cuando salgas.", 3400L)
-            if (!appInForeground) MurPresenceService.start(getApplication())
+            // Iniciamos el servicio de inmediato mientras estamos en primer plano.
+            MurPresenceService.start(
+                getApplication(),
+                swarmKeepAlive = swarmState.value.enabled || swarmHub.isSwarmDesiredOrRunning,
+            )
         } else {
-            MurPresenceService.stop(getApplication())
+            if (!swarmState.value.enabled && !swarmHub.isSwarmDesiredOrRunning) {
+                MurPresenceService.stop(getApplication())
+            }
             showToast("Presencia en 2º plano pausada.", 2600L)
         }
     }
@@ -4140,7 +4158,10 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
         agentOrchestrator.shutdown()
         tools.swarmHub = null
-        swarmHub.shutdown()
+        swarmHub.detachCallbacks(this)
+        if (!_uiState.value.backgroundPresenceEnabled && !swarmHub.isSwarmDesiredOrRunning) {
+            swarmHub.shutdown()
+        }
         speech.release()
         browserController.destroy()
     }

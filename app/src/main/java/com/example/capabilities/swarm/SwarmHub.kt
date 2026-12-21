@@ -143,6 +143,51 @@ class SwarmHub(
 
     private val appContext: Context = context.applicationContext
     private val opMutex = Mutex()
+    @Volatile
+    private var callbackOwner: Any? = null
+    @Volatile
+    private var onNoticeCb: (String) -> Unit = onNotice
+    @Volatile
+    private var onPeerMessageCb: (
+        peerId: String,
+        peerName: String,
+        text: String,
+        safetyLabel: String,
+        dialogue: SwarmDialogueInbound,
+    ) -> Unit = onPeerMessage
+    @Volatile
+    private var onDialogueStartCb: (peerId: String, peerName: String) -> Unit = onDialogueStart
+    @Volatile
+    private var onDialogueSpokenCb: (peerId: String, text: String) -> Unit = onDialogueSpoken
+
+    fun attachCallbacks(
+        owner: Any,
+        onNotice: (String) -> Unit,
+        onPeerMessage: (
+            peerId: String,
+            peerName: String,
+            text: String,
+            safetyLabel: String,
+            dialogue: SwarmDialogueInbound,
+        ) -> Unit,
+        onDialogueStart: (peerId: String, peerName: String) -> Unit,
+        onDialogueSpoken: (peerId: String, text: String) -> Unit,
+    ) {
+        callbackOwner = owner
+        onNoticeCb = onNotice
+        onPeerMessageCb = onPeerMessage
+        onDialogueStartCb = onDialogueStart
+        onDialogueSpokenCb = onDialogueSpoken
+    }
+
+    fun detachCallbacks(owner: Any) {
+        if (callbackOwner !== owner) return
+        callbackOwner = null
+        onNoticeCb = {}
+        onPeerMessageCb = { _, _, _, _, _ -> }
+        onDialogueStartCb = { _, _ -> }
+        onDialogueSpokenCb = { _, _ -> }
+    }
 
     private val _identity = MutableStateFlow<SwarmOwnIdentity?>(null)
     private val _runtime = MutableStateFlow(HubRuntime())
@@ -208,6 +253,8 @@ class SwarmHub(
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var registered = false
     private var discovering = false
+    @Volatile
+    private var lastNsdAttemptMs = 0L
     private var ourServiceName: String = ""
     private val discoveredServices = ConcurrentHashMap<String, NsdServiceInfo>()
     private val discoveryJobs = mutableListOf<Job>()
@@ -237,6 +284,7 @@ class SwarmHub(
     val googleAuthManager = SwarmGoogleAuthManager(appContext)
 
     init {
+        activeInstanceRef = java.lang.ref.WeakReference(this)
         scope.launch {
             googleAuthManager.userState.collect { authSnap ->
                 _runtime.update {
@@ -358,6 +406,26 @@ class SwarmHub(
         }
     }
 
+    /** Aplica la configuración persistida completa del Enjambre (reutilizado por UI y Servicio 2º plano). */
+    fun applyConfig(cfg: com.example.capabilities.config.MurCapabilitiesConfig) {
+        setDialogueAutoEnabled(cfg.swarmDialogueEnabled)
+        setBackgroundContinue(cfg.swarmBackgroundContinue)
+        configureTransports(
+            bluetoothEnabled = cfg.swarmBluetoothEnabled,
+            remoteEnabled = cfg.swarmRemoteEnabled,
+            remoteProvider = SwarmRemoteProvider.fromId(cfg.swarmRemoteProvider),
+            relayUrl = cfg.swarmRelayUrl,
+            mqttConfig = MqttBrokerConfig.normalize(
+                host = cfg.swarmMqttHost,
+                port = cfg.swarmMqttPort,
+                useTls = cfg.swarmMqttTls,
+                username = cfg.swarmMqttUsername,
+                password = cfg.swarmMqttPassword,
+                topicPrefix = cfg.swarmMqttTopicPrefix,
+            ) ?: MqttBrokerConfig(),
+        )
+    }
+
     private fun applyRemoteTransportLocked(
         remoteEnabled: Boolean,
         provider: SwarmRemoteProvider,
@@ -429,7 +497,7 @@ class SwarmHub(
                         lastError = e.message ?: "No se pudo iniciar el enjambre",
                     )
                 }
-                onNotice("No pude iniciar Enjambre: ${e.message ?: "error de red"}")
+                onNoticeCb("No pude iniciar Enjambre: ${e.message ?: "error de red"}")
             } finally {
                 synchronized(lifecycleLock) { startInProgress = false }
             }
@@ -448,6 +516,62 @@ class SwarmHub(
             opMutex.withLock {
                 if (!_runtime.value.desiredEnabled) closeNetworkResources()
             }
+        }
+    }
+
+    val isSwarmDesiredOrRunning: Boolean
+        get() = _runtime.value.desiredEnabled || _runtime.value.running
+
+    /**
+     * Verifica y reactiva los transportes del Enjambre tras volver de suspensión
+     * o durante el mantenimiento periódico en segundo plano.
+     */
+    fun ensureAlive() {
+        val rt = _runtime.value
+        if (!rt.desiredEnabled) return
+        if (!rt.running) {
+            start()
+            return
+        }
+        runCatching {
+            val lock = multicastLock
+            if (lock != null && !lock.isHeld) lock.acquire()
+        }
+        val own = _identity.value ?: identityManager.loadOrCreate()
+        val listeningPort = rt.port
+        if (listeningPort in 1..65535 && (udpSocket == null || udpSocket?.isClosed == true)) {
+            runCatching { startUdp(own, listeningPort) }
+        }
+        val now = clockMs()
+        if (listeningPort in 1..65535 && !discovering && now - lastNsdAttemptMs > 20_000L) {
+            runCatching {
+                val nsd = nsdManager
+                discoveryListener?.let { runCatching { nsd?.stopServiceDiscovery(it) } }
+                registrationListener?.let { runCatching { nsd?.unregisterService(it) } }
+                startNsd(own, listeningPort)
+            }
+        }
+        if (rt.bluetoothEnabled && !rt.bluetoothActive) {
+            runCatching { bluetoothTransport.start() }
+        }
+        if (rt.remoteEnabled) {
+            if (rt.remoteProvider == SwarmRemoteProvider.FIREBASE) {
+                runCatching { firebaseTransport.ensureConnected() }
+            }
+            maybeReconnectRemotePeers()
+        }
+    }
+
+    fun compactNotificationStatus(): String {
+        val snapshot = state.value
+        return when {
+            !snapshot.running && snapshot.enabled -> "Enjambre · reconectando…"
+            !snapshot.running -> "Enjambre en pausa"
+            snapshot.onlineCount > 0 -> "Enjambre activo · ${snapshot.onlineCount} en línea"
+            snapshot.remoteEnabled && snapshot.remoteConnected ->
+                "Enjambre activo · ${snapshot.remoteProvider.labelEs}"
+            snapshot.bluetoothActive -> "Enjambre activo · WiFi + Bluetooth"
+            else -> "Enjambre activo · buscando pares"
         }
     }
 
@@ -634,12 +758,19 @@ class SwarmHub(
         runCatching { mqttTransport.close() }
         runCatching { remoteTransport.close() }
         runCatching { googleAuthManager.release() }
+        if (activeInstanceRef.get() === this) {
+            activeInstanceRef = java.lang.ref.WeakReference(null)
+        }
+        synchronized(singletonLock) {
+            if (singletonInstance === this) singletonInstance = null
+        }
         scope.cancel()
     }
 
     // --- Descubrimiento mDNS/NSD -------------------------------------------
 
     private fun startNsd(own: SwarmOwnIdentity, port: Int) {
+        lastNsdAttemptMs = clockMs()
         val nsd = appContext.getSystemService(NsdManager::class.java)
             ?: throw IllegalStateException("NsdManager no disponible")
         nsdManager = nsd
@@ -952,6 +1083,7 @@ class SwarmHub(
         val socket = Socket()
         return try {
             socket.tcpNoDelay = true
+            socket.keepAlive = true
             socket.connect(InetSocketAddress(host, port), 4_000)
             val remoteHost = runCatching { socket.inetAddress?.hostAddress }.getOrNull() ?: host
             val conn = SwarmConnection(
@@ -1087,7 +1219,7 @@ class SwarmHub(
                     }
                     return@launch
                 }
-                runCatching { onDialogueStart(record.card.peerId, record.publicName) }
+                runCatching { onDialogueStartCb(record.card.peerId, record.publicName) }
             } finally {
                 dialogueStartPending.remove(token)
             }
@@ -1424,7 +1556,7 @@ class SwarmHub(
                 added = true
             }
         }
-        if (added && notify) runCatching { onNotice(message) }
+        if (added && notify) runCatching { onNoticeCb(message) }
     }
 
     private fun buildRuntimeState(
@@ -1681,7 +1813,7 @@ class SwarmHub(
             return@withContext base
         }
         val outbound = dialogue.onOutbound(rec.card.peerId, rec.publicName)
-        runCatching { onDialogueSpoken(rec.card.peerId, clean) }
+        runCatching { onDialogueSpokenCb(rec.card.peerId, clean) }
         if (outbound.waitingForPeer) {
             addAlert(
                 kind = SwarmAlertKind.INFO,
@@ -1730,7 +1862,7 @@ class SwarmHub(
             return
         }
         runCatching {
-            onPeerMessage(record.card.peerId, record.publicName, text, safetyLabel, dialogueDecision)
+            onPeerMessageCb(record.card.peerId, record.publicName, text, safetyLabel, dialogueDecision)
         }
     }
 
@@ -1943,7 +2075,7 @@ class SwarmHub(
                 val thread = dialogue.resume(rec.card.peerId, rec.publicName)
                     ?: return "No pude iniciar la conversación con ${rec.publicName}."
                 if (!wasActive) {
-                    runCatching { onDialogueStart(rec.card.peerId, rec.publicName) }
+                    runCatching { onDialogueStartCb(rec.card.peerId, rec.publicName) }
                     "Conversación con ${rec.publicName} iniciada (máx. ${thread.maxLocalTurns} respuestas por sesión)."
                 } else {
                     "La conversación con ${rec.publicName} ya está activa."
@@ -2359,6 +2491,28 @@ class SwarmHub(
     }
 
     companion object {
+        private val singletonLock = Any()
+        @Volatile
+        private var singletonInstance: SwarmHub? = null
+
+        @Volatile
+        private var activeInstanceRef: java.lang.ref.WeakReference<SwarmHub?> =
+            java.lang.ref.WeakReference(null)
+
+        val activeInstance: SwarmHub?
+            get() = singletonInstance ?: activeInstanceRef.get()
+
+        /** Obtiene la instancia compartida del proceso para sobrevivir al cierre de MainActivity en 2º plano. */
+        fun get(context: Context): SwarmHub {
+            singletonInstance?.let { return it }
+            return synchronized(singletonLock) {
+                singletonInstance ?: SwarmHub(context = context.applicationContext).also {
+                    singletonInstance = it
+                    activeInstanceRef = java.lang.ref.WeakReference(it)
+                }
+            }
+        }
+
         private val TIME_ONLY_FMT: java.time.format.DateTimeFormatter =
             java.time.format.DateTimeFormatter.ofPattern("HH:mm")
         private val DATE_TIME_FMT: java.time.format.DateTimeFormatter =
