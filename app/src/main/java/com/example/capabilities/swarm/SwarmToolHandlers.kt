@@ -36,6 +36,8 @@ object SwarmToolHandlers {
             "resume_dialogue", "reanudar_conversacion" -> hub.dialogueAction("start", peerId)
             "pause_dialogue", "pausar_charla", "pausar_conversacion" -> hub.dialogueAction("pause", peerId)
             "end_dialogue", "detener_charla", "terminar_conversacion" -> hub.dialogueAction("end", peerId)
+            "export_card", "exportar_tarjeta" -> hub.exportInviteCard()
+            "import_card", "importar_tarjeta" -> hub.importInviteCard(message.ifBlank { name })
             else -> hub.peerAction(
                 action = cleanAction,
                 peerId = peerId,

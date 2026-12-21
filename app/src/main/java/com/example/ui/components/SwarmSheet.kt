@@ -39,11 +39,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import android.content.Intent
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.capabilities.swarm.SWARM_DEFAULT_RELAY_URL
 import com.example.capabilities.swarm.SwarmPeerStatus
 import com.example.capabilities.swarm.SwarmPeerView
 import com.example.capabilities.swarm.SwarmRuntimeState
@@ -89,14 +94,26 @@ fun SwarmSheet(
     onToggleBackgroundContinue: (Boolean) -> Unit = {},
     voiceSilentMode: Boolean = false,
     onToggleVoiceSilentMode: (Boolean) -> Unit = {},
+    onToggleBluetooth: (Boolean) -> Unit = {},
+    onToggleRemote: (Boolean) -> Unit = {},
+    onSaveRelayUrl: (String) -> Unit = {},
+    onExportInviteCard: () -> String = { "" },
+    onImportInviteCard: (String) -> Unit = {},
 ) {
     if (!visible) return
 
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var sendToPeerId by remember { mutableStateOf<String?>(null) }
     var sendText by remember { mutableStateOf("") }
     var editingName by remember { mutableStateOf(false) }
     var localName by remember(state.localName) { mutableStateOf(state.localName) }
+    var relayUrlInput by remember(state.remoteRelayUrl) {
+        mutableStateOf(state.remoteRelayUrl.ifBlank { SWARM_DEFAULT_RELAY_URL })
+    }
+    var importCardInput by remember { mutableStateOf("") }
+    var cardCopiedHint by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -150,8 +167,8 @@ fun SwarmSheet(
             }
 
             Text(
-                text = "Descubre otros MUR en tu misma red WiFi/LAN, verifica su código de dos " +
-                    "dispositivos y decide con quién hablar. Los mensajes viajan cifrados (AES-256-GCM) " +
+                text = "Descubre otros MUR por WiFi/LAN, Bluetooth o enlace remoto cifrado, verifica su código de dos " +
+                    "dispositivos y decide con quién hablar. Todos los mensajes viajan cifrados (AES-256-GCM) " +
                     "y cada MUR puede bloquear localmente a otro sin difundir la lista.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
@@ -162,31 +179,199 @@ fun SwarmSheet(
                 color = if (state.running) Aqua.copy(alpha = 0.12f) else Ink2.copy(alpha = 0.9f),
                 border = BorderStroke(1.dp, if (state.running) Aqua.copy(alpha = 0.55f) else Line),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Activar Enjambre en esta red",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = Bone,
-                        )
-                        Text(
-                            text = "Solo red local WiFi/LAN · Bluetooth en fase posterior",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Muted,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Activar Enjambre",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            Text(
+                                text = "WiFi/LAN (mDNS + UDP) · Bluetooth · Remoto cifrado",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.enabled,
+                            onCheckedChange = onToggleEnabled,
+                            modifier = Modifier.testTag("swarm_enabled_switch"),
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = state.enabled,
-                        onCheckedChange = onToggleEnabled,
-                        modifier = Modifier.testTag("swarm_enabled_switch"),
-                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Descubrimiento y enlace Bluetooth",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            val btDesc = when {
+                                state.bluetoothEnabled && state.bluetoothStatus.isNotBlank() -> state.bluetoothStatus
+                                state.bluetoothEnabled -> "Pendiente de activar Enjambre"
+                                else -> "Conecta MUR cercanos sin WiFi (BLE + L2CAP/RFCOMM)"
+                            }
+                            Text(
+                                text = btDesc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.bluetoothActive) Aqua else Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.bluetoothEnabled,
+                            onCheckedChange = onToggleBluetooth,
+                            modifier = Modifier.testTag("swarm_bluetooth_switch"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Comunicación a distancia (fuera de LAN)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Bone,
+                            )
+                            val remDesc = when {
+                                state.remoteEnabled && state.remoteStatus.isNotBlank() -> state.remoteStatus
+                                state.remoteEnabled -> "En espera de activar Enjambre (${state.remoteRelayUrl})"
+                                else -> "Buzón ciego HTTPS gratis con cifrado AES-256-GCM de extremo a extremo"
+                            }
+                            Text(
+                                text = remDesc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.remoteConnected) Aqua else Muted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = state.remoteEnabled,
+                            onCheckedChange = onToggleRemote,
+                            modifier = Modifier.testTag("swarm_remote_switch"),
+                        )
+                    }
+
+                    if (state.remoteEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = relayUrlInput,
+                                onValueChange = { relayUrlInput = it.take(180) },
+                                label = { Text("Servidor relay HTTPS") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Aqua,
+                                    unfocusedBorderColor = Line,
+                                    focusedTextColor = Bone,
+                                    unfocusedTextColor = Bone,
+                                    focusedLabelColor = Aqua,
+                                    unfocusedLabelColor = Muted,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("swarm_relay_url_input"),
+                            )
+                            OutlinedButton(
+                                onClick = { onSaveRelayUrl(relayUrlInput) },
+                                modifier = Modifier.testTag("swarm_relay_save_button"),
+                            ) {
+                                Text("Usar", fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val card = onExportInviteCard()
+                                    if (card.isNotBlank()) {
+                                        clipboard.setText(AnnotatedString(card))
+                                        cardCopiedHint = true
+                                    }
+                                },
+                                modifier = Modifier.testTag("swarm_export_card_button"),
+                            ) {
+                                Text(if (cardCopiedHint) "Tarjeta copiada" else "Copiar mi tarjeta", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val card = onExportInviteCard()
+                                    if (card.isNotBlank()) {
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, card)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(share, "Compartir tarjeta MUR"))
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("swarm_share_card_button"),
+                            ) {
+                                Text("Compartir", fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = importCardInput,
+                                onValueChange = { importCardInput = it.take(1500) },
+                                label = { Text("Pegar tarjeta mur-card://v1/…") },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Aqua,
+                                    unfocusedBorderColor = Line,
+                                    focusedTextColor = Bone,
+                                    unfocusedTextColor = Bone,
+                                    focusedLabelColor = Aqua,
+                                    unfocusedLabelColor = Muted,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("swarm_import_card_input"),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (importCardInput.isNotBlank()) {
+                                        onImportInviteCard(importCardInput)
+                                        importCardInput = ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("swarm_import_card_button"),
+                            ) {
+                                Text("Agregar", fontSize = 12.sp)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -815,7 +1000,12 @@ private fun SwarmPeerCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val connectionText = if (peer.online) "conexión cifrada" else "sin conexión"
+                    val connectionText = if (peer.online) {
+                        val via = peer.transportLabel?.let { " · $it" }.orEmpty()
+                        "conexión cifrada$via"
+                    } else {
+                        "sin conexión"
+                    }
                     Text(
                         text = "Huella " + peer.fingerprintShort + "… · " + connectionText,
                         style = MaterialTheme.typography.labelSmall,

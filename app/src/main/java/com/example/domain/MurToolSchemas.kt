@@ -712,19 +712,19 @@ object MurToolSchemas {
         ),
         ToolDef(
             name = "swarm_peers",
-            description = "Lista el estado del Enjambre MUR en la red local: MUR cercanos descubiertos, peer_id, huella, conexión, código de verificación (SAS) y si están pendientes, aprobados o bloqueados.",
+            description = "Lista el estado del Enjambre MUR (WiFi/LAN, Bluetooth y enlace remoto): MUR cercanos o remotos descubiertos, peer_id, huella, transporte activo, código de verificación (SAS) y si están pendientes, aprobados o bloqueados.",
             params = listOf(
                 ParamDef("filter", "string", "Filtro informativo: all, approved, pending o blocked.", required = false, enumValues = listOf("all", "approved", "pending", "blocked")),
             ),
         ),
         ToolDef(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre: approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue para terminar y dejar de responder, dialogue_status), comparte tu perfil de networking (share_profile) o gestiona canales MUR-MUR (channel_create con name=nombre, channel_list, channel_invite con peer_id+name=channelId, channel_join/leave/remove con name=channelId, channel_send con name=channelId+message). Nunca compartas credenciales ni datos sensibles.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), comparte tu perfil (share_profile), exporta/importa tarjetas remotas (export_card, import_card) o gestiona canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales ni datos sensibles.",
             params = listOf(
-                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
-                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR (vacío para rename propio, list o channel_create).", required = false),
+                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
+                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR (vacío para rename propio, list, export_card o channel_create).", required = false),
                 ParamDef("name", "string", "Nombre/alias (rename, channel_create) o channelId (channel_invite/join/leave/remove/send).", required = false),
-                ParamDef("message", "string", "Texto para action=send o channel_send (máx. 4000 caracteres).", required = false),
+                ParamDef("message", "string", "Texto para action=send, channel_send o tarjeta mur-card://v1/... para import_card (máx. 4000 caracteres).", required = false),
             ),
         ),
         ToolDef(

@@ -240,6 +240,18 @@ fun MurScreen(
         pendingCameraAction = null
     }
 
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants ->
+        val allGranted = grants.values.all { it } ||
+            com.example.capabilities.swarm.SwarmBtPermissions.hasAllPermissions(context)
+        if (allGranted) {
+            viewModel.onBluetoothPermissionsResult()
+        } else {
+            viewModel.showToast("Permiso de Dispositivos cercanos necesario para descubrir MUR por Bluetooth.", 3800L)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -942,6 +954,23 @@ fun MurScreen(
             onToggleBackgroundContinue = viewModel::setSwarmBackgroundContinue,
             voiceSilentMode = state.voiceSilentMode,
             onToggleVoiceSilentMode = viewModel::setVoiceSilentMode,
+            onToggleBluetooth = { enabled ->
+                if (enabled) {
+                    val missing = com.example.capabilities.swarm.SwarmBtPermissions.missingPermissions(context)
+                    viewModel.setSwarmBluetoothEnabled(true)
+                    if (missing.isNotEmpty()) {
+                        bluetoothPermissionLauncher.launch(missing.toTypedArray())
+                    } else {
+                        viewModel.onBluetoothPermissionsResult()
+                    }
+                } else {
+                    viewModel.setSwarmBluetoothEnabled(false)
+                }
+            },
+            onToggleRemote = viewModel::setSwarmRemoteEnabled,
+            onSaveRelayUrl = viewModel::setSwarmRelayUrl,
+            onExportInviteCard = viewModel::exportSwarmInviteCard,
+            onImportInviteCard = viewModel::importSwarmInviteCard,
         )
 
         // La ventana de acciones de la PC de MUR: la abre la persona (botón PC)

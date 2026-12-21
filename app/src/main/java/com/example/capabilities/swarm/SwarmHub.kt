@@ -49,6 +49,13 @@ private data class HubRuntime(
     val running: Boolean = false,
     val port: Int = 0,
     val lastError: String? = null,
+    val bluetoothEnabled: Boolean = false,
+    val bluetoothActive: Boolean = false,
+    val bluetoothStatus: String = "",
+    val remoteEnabled: Boolean = false,
+    val remoteConnected: Boolean = false,
+    val remoteRelayUrl: String = SWARM_DEFAULT_RELAY_URL,
+    val remoteStatus: String = "",
 )
 
 private data class OnlineInfo(
@@ -198,7 +205,76 @@ class SwarmHub(
     @Volatile
     private var dialogueTurnActive: Boolean = false
 
+    private val bluetoothTransport by lazy {
+        SwarmBluetoothTransport(
+            context = appContext,
+            identityProvider = { _identity.value ?: identityManager.loadOrCreate() },
+            isBlocked = { pid, fp -> blockRegistry.isBlocked(pid.orEmpty(), fp) },
+            hasActiveConnection = { key -> activeConnection(key) != null },
+            authorizePeer = { card, btAddr, _ ->
+                authorizePeerCard(card = card, host = null, port = null, bluetoothAddress = btAddr)
+            },
+            onConnection = { conn -> attachConnection(conn) },
+            knownPeersProvider = { registry.records.value },
+            onStatusChanged = { active, status ->
+                _runtime.update { it.copy(bluetoothActive = active, bluetoothStatus = status) }
+            },
+            clockMs = clockMs,
+        )
+    }
+
+    private val remoteTransport by lazy {
+        SwarmRemoteTransport(
+            identityProvider = { _identity.value ?: identityManager.loadOrCreate() },
+            isBlocked = { pid, fp -> blockRegistry.isBlocked(pid.orEmpty(), fp) },
+            peerRelayProvider = { pid -> registry.find(pid)?.lastRelayUrl },
+            authorizePeer = { card, relayUrl ->
+                authorizePeerCard(card = card, host = null, port = null, relayUrl = relayUrl)
+            },
+            onConnection = { conn -> attachConnection(conn) },
+            onStatusChanged = { connected, status ->
+                _runtime.update { it.copy(remoteConnected = connected, remoteStatus = status) }
+            },
+        )
+    }
+
     // --- Ciclo de vida ------------------------------------------------------
+
+    /** Actualiza las preferencias de Bluetooth y Relay Remoto en runtime. */
+    fun configureTransports(
+        bluetoothEnabled: Boolean,
+        remoteEnabled: Boolean,
+        relayUrl: String = SWARM_DEFAULT_RELAY_URL,
+    ) {
+        val cleanRelay = RemoteTopicDirectory.normalizeRelayUrl(relayUrl, allowLocalHttp = true)
+            ?: SWARM_DEFAULT_RELAY_URL
+        _runtime.update {
+            it.copy(
+                bluetoothEnabled = bluetoothEnabled,
+                remoteEnabled = remoteEnabled,
+                remoteRelayUrl = cleanRelay,
+            )
+        }
+        scope.launch {
+            opMutex.withLock {
+                if (_runtime.value.running) {
+                    if (bluetoothEnabled) bluetoothTransport.start() else bluetoothTransport.stop()
+                    if (remoteEnabled) remoteTransport.start(cleanRelay) else remoteTransport.stop()
+                }
+            }
+        }
+    }
+
+    /** Reintenta iniciar Bluetooth tras conceder permisos o encender el adaptador. */
+    fun refreshBluetoothTransport() {
+        scope.launch {
+            opMutex.withLock {
+                if (_runtime.value.running && _runtime.value.bluetoothEnabled) {
+                    bluetoothTransport.start()
+                }
+            }
+        }
+    }
 
     override fun start() {
         synchronized(lifecycleLock) {
@@ -280,6 +356,13 @@ class SwarmHub(
         if (errors.isNotEmpty()) {
             _runtime.update { it.copy(lastError = errors.joinToString(" · ")) }
         }
+        val rt = _runtime.value
+        if (rt.bluetoothEnabled) {
+            runCatching { bluetoothTransport.start() }
+        }
+        if (rt.remoteEnabled) {
+            runCatching { remoteTransport.start(rt.remoteRelayUrl) }
+        }
         startDialogueTicker()
     }
 
@@ -356,10 +439,19 @@ class SwarmHub(
 
         dialogueStartPending.clear()
         dialogue.pauseAllBySystem("Enjambre apagado")
+        runCatching { bluetoothTransport.stop() }
+        runCatching { remoteTransport.stop() }
         runCatching { server?.close() }
         server = null
         announcedSas.clear()
-        _runtime.update { it.copy(running = false, port = 0) }
+        _runtime.update {
+            it.copy(
+                running = false,
+                port = 0,
+                bluetoothActive = false,
+                remoteConnected = false,
+            )
+        }
     }
 
     override fun close() = shutdown()
@@ -370,6 +462,8 @@ class SwarmHub(
             _runtime.update { it.copy(desiredEnabled = false) }
         }
         runCatching { closeNetworkResources() }
+        runCatching { bluetoothTransport.close() }
+        runCatching { remoteTransport.close() }
         scope.cancel()
     }
 
@@ -591,6 +685,8 @@ class SwarmHub(
         port: Int?,
         expectedPeerId: String? = null,
         expectedFingerprint: String? = null,
+        bluetoothAddress: String? = null,
+        relayUrl: String? = null,
     ): Boolean {
         val own = _identity.value ?: identityManager.loadOrCreate()
         if (card.peerId.equals(own.peerId, ignoreCase = true)) return false
@@ -614,7 +710,7 @@ class SwarmHub(
         }
         if (blockRegistry.isBlocked(card.peerId, card.fingerprint)) return false
 
-        return when (val result = registry.upsertSeen(card, host, port)) {
+        return when (val result = registry.upsertSeen(card, host, port, bluetoothAddress = bluetoothAddress, relayUrl = relayUrl)) {
             is SwarmPeerUpsert.Invalid -> false
             is SwarmPeerUpsert.IdentityChanged -> {
                 addAlert(
@@ -1167,6 +1263,9 @@ class SwarmHub(
                 block = block,
                 profile = profilesByPeer[rec.card.peerId],
                 proximity = proximityByPeer[rec.card.peerId] ?: SwarmProximity.UNKNOWN,
+                transportKind = info?.connection?.transportKind,
+                lastBluetoothAddress = rec.lastBluetoothAddress,
+                lastRelayUrl = rec.lastRelayUrl,
             )
         }.sortedWith(
             compareByDescending<SwarmPeerView> { it.online }
@@ -1188,6 +1287,13 @@ class SwarmHub(
             lastError = base.runtime.lastError,
             dialogue = dialogueState,
             channels = channels.values.toList(),
+            bluetoothEnabled = base.runtime.bluetoothEnabled,
+            bluetoothActive = base.runtime.bluetoothActive,
+            bluetoothStatus = base.runtime.bluetoothStatus,
+            remoteEnabled = base.runtime.remoteEnabled,
+            remoteConnected = base.runtime.remoteConnected,
+            remoteRelayUrl = base.runtime.remoteRelayUrl,
+            remoteStatus = base.runtime.remoteStatus,
         )
     }
 
@@ -1246,6 +1352,23 @@ class SwarmHub(
         return "Ahora llamas a ${rec.card.peerId.take(8)}… como $clean en este dispositivo."
     }
 
+    private fun connectBestAvailableSync(rec: SwarmPeerRecord): SwarmConnection? {
+        val host = rec.lastHost
+        val port = rec.lastPort
+        if (!host.isNullOrBlank() && port != null) {
+            connectSync(host, port, rec.card.peerId, rec.card.fingerprint)?.let { return it }
+        }
+        val rt = _runtime.value
+        val btAddr = rec.lastBluetoothAddress
+        if (rt.bluetoothEnabled && !btAddr.isNullOrBlank()) {
+            bluetoothTransport.connectByAddress(btAddr, rec.card.peerId)?.let { return it }
+        }
+        if (rt.remoteEnabled) {
+            remoteTransport.connectSync(rec)?.let { return it }
+        }
+        return null
+    }
+
     override suspend fun pingPeer(peerId: String): String = withContext(Dispatchers.IO) {
         val rec = registry.find(peerId)
             ?: return@withContext "No conozco ese MUR ($peerId). Espera a que aparezca en Enjambre."
@@ -1255,12 +1378,10 @@ class SwarmHub(
         val key = rec.card.peerId.lowercase()
         var conn = activeConnection(key)
         if (conn == null) {
-            val host = rec.lastHost
-            val port = rec.lastPort
-            if (host.isNullOrBlank() || port == null) {
-                return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento con Enjambre activo en ambos."
+            conn = connectBestAvailableSync(rec)
+            if (conn == null && rec.lastHost.isNullOrBlank() && rec.lastBluetoothAddress.isNullOrBlank() && !_runtime.value.remoteEnabled) {
+                return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento o activa el enlace remoto."
             }
-            conn = connectSync(host, port, rec.card.peerId, rec.card.fingerprint)
         }
         if (conn == null) return@withContext "No pude conectar con ${rec.publicName}."
 
@@ -1273,14 +1394,14 @@ class SwarmHub(
             return@withContext "No pude enviar el ping a ${rec.publicName}."
         }
         val ok = try {
-            withTimeoutOrNull(4_000L) { deferred.await() } != null
+            withTimeoutOrNull(5_000L) { deferred.await() } != null
         } finally {
             pendingPings.remove(pingId)
         }
         val current = registry.find(rec.card.peerId) ?: rec
         if (ok) {
             val sasText = conn.session?.sas?.let { " · código ${formatSas(it)}" }.orEmpty()
-            "Pong de ${current.publicName}: conexión cifrada activa$sasText."
+            "Pong de ${current.publicName}: conexión cifrada activa (${conn.transportKind.labelEs})$sasText."
         } else {
             "Sin respuesta de ${current.publicName} (tiempo agotado)."
         }
@@ -1320,12 +1441,10 @@ class SwarmHub(
         val key = rec.card.peerId.lowercase()
         var conn = activeConnection(key)
         if (conn == null) {
-            val host = rec.lastHost
-            val port = rec.lastPort
-            if (host.isNullOrBlank() || port == null) {
-                return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento con Enjambre activo en ambos."
+            conn = connectBestAvailableSync(rec)
+            if (conn == null && rec.lastHost.isNullOrBlank() && rec.lastBluetoothAddress.isNullOrBlank() && !_runtime.value.remoteEnabled) {
+                return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento o activa el enlace remoto."
             }
-            conn = connectSync(host, port, rec.card.peerId, rec.card.fingerprint)
         }
         if (conn == null) return@withContext "No pude conectar con ${rec.publicName}."
         conn.sendData("chat", clean)
@@ -1511,8 +1630,53 @@ class SwarmHub(
                     sendChannelMessage(name, message)
                 }
             }
-            else -> "Acción desconocida. Usa approve, revoke, forget, rename, ping, send, start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status, share_profile, channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove o channel_send."
+            "export_card", "exportar_tarjeta" -> exportInviteCard()
+            "import_card", "importar_tarjeta" -> {
+                val cardText = message.ifBlank { name }
+                if (cardText.isBlank()) "Pega la tarjeta `mur-card://v1/…` en message o name." else importInviteCard(cardText)
+            }
+            else -> "Acción desconocida. Usa approve, revoke, forget, rename, ping, send, start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status, share_profile, export_card, import_card, channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove o channel_send."
         }
+
+    override fun exportInviteCard(): String {
+        val own = _identity.value ?: identityManager.loadOrCreate().also { _identity.value = it }
+        val relay = _runtime.value.remoteRelayUrl.ifBlank { SWARM_DEFAULT_RELAY_URL }
+        return SwarmInviteCardCodec.encode(own.card, relay)
+    }
+
+    override fun importInviteCard(raw: String): String {
+        val own = _identity.value ?: identityManager.loadOrCreate().also { _identity.value = it }
+        val parsed = try {
+            SwarmInviteCardCodec.decode(raw)
+        } catch (e: SwarmProtocolException) {
+            return "Tarjeta inválida: ${e.message ?: "formato incorrecto"}."
+        }
+        if (parsed.card.peerId.equals(own.peerId, ignoreCase = true)) {
+            return "Esa es tu propia tarjeta MUR."
+        }
+        if (blockRegistry.isBlocked(parsed.card.peerId, parsed.card.fingerprint)) {
+            return "Ese MUR está bloqueado localmente."
+        }
+        return when (val res = registry.upsertSeen(parsed.card, relayUrl = parsed.relayUrl)) {
+            is SwarmPeerUpsert.Invalid -> "No pude guardar la tarjeta: ${res.reason}."
+            is SwarmPeerUpsert.IdentityChanged ->
+                "Aviso de seguridad: ${res.existing.publicName} ya existe con otra huella criptográfica."
+            is SwarmPeerUpsert.NewPending -> {
+                val r = res.record
+                if (_runtime.value.running && _runtime.value.remoteEnabled) {
+                    scope.launch { remoteTransport.connectSync(r) }
+                }
+                "Contacto remoto agregado: ${r.publicName} (huella ${r.card.fingerprint.take(12)}…). Verifica el código SAS y apruébalo."
+            }
+            is SwarmPeerUpsert.Known -> {
+                val r = res.record
+                if (_runtime.value.running && _runtime.value.remoteEnabled && activeConnection(r.card.peerId.lowercase()) == null) {
+                    scope.launch { remoteTransport.connectSync(r) }
+                }
+                "Contacto actualizado: ${r.publicName} (${r.status.labelEs})."
+            }
+        }
+    }
 
     /**
      * Controla la conversación autónoma con un par MUR.
@@ -1877,7 +2041,13 @@ class SwarmHub(
                 appendLine("Soy ${snapshot.localName} · peer_id=${snapshot.localPeerId} · huella ${snapshot.localFingerprint.take(12)}…")
             }
             if (!snapshot.enabled && !snapshot.running) {
-                appendLine("Enjambre está desactivado. Actívalo en Apps → Enjambre (o pide activarlo) para descubrir MUR en la misma red local.")
+                appendLine("Enjambre está desactivado. Actívalo en Apps → Enjambre (o pide activarlo) para descubrir MUR por WiFi/LAN, Bluetooth o enlace remoto.")
+            }
+            if (snapshot.bluetoothEnabled) {
+                appendLine("Bluetooth: ${snapshot.bluetoothStatus.ifBlank { if (snapshot.bluetoothActive) "activo" else "en espera" }}")
+            }
+            if (snapshot.remoteEnabled) {
+                appendLine("Enlace remoto (${snapshot.remoteRelayUrl}): ${snapshot.remoteStatus.ifBlank { if (snapshot.remoteConnected) "conectado" else "en espera" }}")
             }
             if (snapshot.lastError != null) {
                 appendLine("Aviso de red: ${snapshot.lastError}")
@@ -1888,7 +2058,8 @@ class SwarmHub(
             } else {
                 appendLine("Pares MUR (${visiblePeers.size}, ${snapshot.onlineCount} en línea):")
                 visiblePeers.forEach { peer ->
-                    val online = if (peer.online) "en línea" else "sin conexión"
+                    val transportSuffix = peer.transportLabel?.let { " ($it)" }.orEmpty()
+                    val online = if (peer.online) "en línea$transportSuffix" else "sin conexión"
                     val code = peer.sas?.let { " · código ${formatSas(it)}" }.orEmpty()
                     val blockInfo = peer.block?.let { " · BLOQUEADO (${it.category.labelEs}${if (it.autoBlocked) ", auto" else ""})" }.orEmpty()
                     val pendingHint = if (peer.status == SwarmPeerStatus.PENDING && !peer.blocked) {

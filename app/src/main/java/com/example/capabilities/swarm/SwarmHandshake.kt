@@ -351,7 +351,7 @@ class SwarmSession internal constructor(
         .toByteArray(Charsets.UTF_8)
 
     companion object {
-        val ALLOWED_TYPES = setOf("chat", "ping", "pong")
+        val ALLOWED_TYPES = setOf("chat", "ping", "pong", "channel_message", "channel_event")
         const val MIN_TTL_MS = 1_000L
         const val MAX_CLOCK_SKEW_MS = 5 * 60_000L
         private const val MAX_SEQ_JUMP = 1_000_000L

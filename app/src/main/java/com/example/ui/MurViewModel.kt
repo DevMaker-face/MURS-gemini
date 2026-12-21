@@ -560,6 +560,11 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 voiceSilentMode = cfg.voiceSilentMode
                 swarmHub.setDialogueAutoEnabled(cfg.swarmDialogueEnabled)
                 swarmHub.setBackgroundContinue(cfg.swarmBackgroundContinue)
+                swarmHub.configureTransports(
+                    bluetoothEnabled = cfg.swarmBluetoothEnabled,
+                    remoteEnabled = cfg.swarmRemoteEnabled,
+                    relayUrl = cfg.swarmRelayUrl,
+                )
                 _uiState.update {
                     it.copy(
                         swarmDialogueEnabled = cfg.swarmDialogueEnabled,
@@ -573,10 +578,41 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Enjambre MUR (Fase 1: LAN/WiFi) ---
+    // --- Enjambre MUR (LAN/WiFi + Bluetooth + Remoto) ---
 
     fun setSwarmEnabled(enabled: Boolean) {
         viewModelScope.launch { configStore.update { it.copy(swarmEnabled = enabled) } }
+    }
+
+    fun setSwarmBluetoothEnabled(enabled: Boolean) {
+        viewModelScope.launch { configStore.update { it.copy(swarmBluetoothEnabled = enabled) } }
+    }
+
+    fun onBluetoothPermissionsResult() {
+        swarmHub.refreshBluetoothTransport()
+    }
+
+    fun setSwarmRemoteEnabled(enabled: Boolean) {
+        viewModelScope.launch { configStore.update { it.copy(swarmRemoteEnabled = enabled) } }
+    }
+
+    fun setSwarmRelayUrl(url: String) {
+        val valid = com.example.capabilities.swarm.RemoteTopicDirectory.normalizeRelayUrl(
+            url,
+            allowLocalHttp = true,
+        )
+        if (valid == null) {
+            showToast("URL de relay inválida (usa https://…)", 3500L)
+            return
+        }
+        viewModelScope.launch { configStore.update { it.copy(swarmRelayUrl = valid) } }
+        showToast("Relay guardado: $valid", 3000L)
+    }
+
+    fun exportSwarmInviteCard(): String = swarmHub.exportInviteCard()
+
+    fun importSwarmInviteCard(raw: String) {
+        showToast(swarmHub.importInviteCard(raw), 4500L)
     }
 
     fun approveSwarmPeer(peerId: String) {

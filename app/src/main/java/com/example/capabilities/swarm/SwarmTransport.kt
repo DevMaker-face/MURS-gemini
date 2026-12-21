@@ -10,6 +10,8 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -17,20 +19,77 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Conexión TCP con un par MUR: ejecuta el handshake autenticado y luego
- * intercambia sobres cifrados AES-256-GCM. Los frames tienen tamaño máximo y
- * el handshake tiene timeout estricto.
+ * Canal de flujo bidireccional genérico para cualquier transporte del Enjambre
+ * (TCP/LAN, Bluetooth L2CAP/RFCOMM o Relay Remoto HTTPS/SSE).
+ */
+interface SwarmStreamLink : Closeable {
+    val input: InputStream
+    val output: OutputStream
+    val transportKind: SwarmTransportKind
+    val remoteHost: String?
+    val remotePort: Int
+    val remoteAddress: String? get() = null
+    val isClosed: Boolean
+    val handshakeTimeoutMs: Int get() = SWARM_HANDSHAKE_TIMEOUT_MS
+    fun setTimeout(timeoutMs: Int) {}
+    fun clearTimeout() = setTimeout(0)
+    fun configureNoDelay() {}
+}
+
+/** Adaptador de `java.net.Socket` al canal genérico [SwarmStreamLink]. */
+class TcpSwarmStreamLink(private val socket: Socket) : SwarmStreamLink {
+    override val input: InputStream = BufferedInputStream(socket.getInputStream(), 16 * 1024)
+    override val output: OutputStream = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
+    override val transportKind: SwarmTransportKind = SwarmTransportKind.LAN
+    override val remoteHost: String?
+        get() = runCatching { socket.inetAddress?.hostAddress }.getOrNull()
+    override val remotePort: Int
+        get() = runCatching { socket.port }.getOrDefault(0)
+    override val isClosed: Boolean
+        get() = socket.isClosed
+
+    override fun setTimeout(timeoutMs: Int) {
+        runCatching { socket.soTimeout = timeoutMs }
+    }
+
+    override fun configureNoDelay() {
+        runCatching { socket.tcpNoDelay = true }
+    }
+
+    override fun close() {
+        runCatching { socket.close() }
+    }
+}
+
+/**
+ * Conexión cifrada con un par MUR sobre cualquier transporte ([SwarmStreamLink]):
+ * ejecuta el handshake autenticado (Noise-like + SAS) y luego intercambia sobres
+ * cifrados AES-256-GCM. Los frames tienen tamaño máximo y el handshake tiene timeout estricto.
  */
 class SwarmConnection(
-    private val socket: Socket,
+    private val link: SwarmStreamLink,
     private val identity: SwarmOwnIdentity,
     val initiator: Boolean,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
     private val onClosed: ((SwarmConnection) -> Unit)? = null,
 ) : Closeable {
 
-    private val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)
-    private val output = BufferedOutputStream(socket.getOutputStream(), 16 * 1024)
+    constructor(
+        socket: Socket,
+        identity: SwarmOwnIdentity,
+        initiator: Boolean,
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        onClosed: ((SwarmConnection) -> Unit)? = null,
+    ) : this(
+        link = TcpSwarmStreamLink(socket),
+        identity = identity,
+        initiator = initiator,
+        clockMs = clockMs,
+        onClosed = onClosed,
+    )
+
+    private val input: InputStream get() = link.input
+    private val output: OutputStream get() = link.output
     private val writeLock = Any()
     private val handshakeLock = Any()
     @Volatile
@@ -41,19 +100,19 @@ class SwarmConnection(
     var session: SwarmSession? = null
         private set
 
-    val remoteHost: String?
-        get() = runCatching { socket.inetAddress?.hostAddress }.getOrNull()
-    val remotePort: Int
-        get() = runCatching { socket.port }.getOrDefault(0)
+    val transportKind: SwarmTransportKind get() = link.transportKind
+    val remoteHost: String? get() = link.remoteHost
+    val remotePort: Int get() = link.remotePort
+    val remoteAddress: String? get() = link.remoteAddress
     val isClosed: Boolean
-        get() = closed || socket.isClosed
+        get() = closed || link.isClosed
 
     fun performHandshake(authorizePeer: (SwarmPeerCard) -> Boolean): SwarmSession {
         synchronized(handshakeLock) {
             session?.let { return it }
             runCatching {
-                socket.soTimeout = SWARM_HANDSHAKE_TIMEOUT_MS
-                socket.tcpNoDelay = true
+                link.setTimeout(link.handshakeTimeoutMs)
+                link.configureNoDelay()
             }
             try {
                 if (initiator) {
@@ -75,7 +134,7 @@ class SwarmConnection(
                 close()
                 throw SwarmProtocolException("Handshake incompleto")
             }
-            runCatching { socket.soTimeout = 0 }
+            runCatching { link.clearTimeout() }
             return established
         }
     }
@@ -164,7 +223,7 @@ class SwarmConnection(
     override fun close() {
         if (closed) return
         closed = true
-        runCatching { socket.close() }
+        runCatching { link.close() }
         runCatching { onClosed?.invoke(this) }
     }
 }

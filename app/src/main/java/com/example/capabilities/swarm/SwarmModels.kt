@@ -2,13 +2,23 @@ package com.example.capabilities.swarm
 
 import kotlinx.serialization.Serializable
 
-/** Versión del protocolo de enjambre MUR-MUR (Fase 1: núcleo LAN). */
+/** Versión del protocolo de enjambre MUR-MUR. */
 const val SWARM_PROTOCOL_VERSION = 1
 
 /** Tipo de servicio mDNS/NSD anunciado y buscado en la red local. */
 const val SWARM_SERVICE_TYPE = "_mur-swarm._tcp."
-const val SWARM_DISCOVERY_LABEL = "LAN / WiFi (mDNS + UDP)"
+const val SWARM_DISCOVERY_LABEL = "LAN / WiFi · Bluetooth · Remoto"
 const val SWARM_UDP_PORT = 47821
+const val SWARM_DEFAULT_RELAY_URL = "https://ntfy.sh"
+const val SWARM_REMOTE_HANDSHAKE_TIMEOUT_MS = 14_000
+
+/** Transporte físico/lógico usado para conectar dos MUR. */
+@Serializable
+enum class SwarmTransportKind(val id: String, val labelEs: String) {
+    LAN("lan", "WiFi/LAN"),
+    BLUETOOTH("bluetooth", "Bluetooth"),
+    REMOTE("remote", "Remoto"),
+}
 
 /** Límites duros de comunicación acotada. */
 const val SWARM_MAX_TEXT_CHARS = 4_000
@@ -38,7 +48,7 @@ data class SwarmPeerCard(
     val kaPublicKey: String,
     /** SHA-256 corto (32 hex) sobre las dos claves públicas. */
     val fingerprint: String,
-    val capabilities: List<String> = listOf("lan", "chat"),
+    val capabilities: List<String> = listOf("lan", "bluetooth", "remote", "chat"),
 )
 
 @Serializable
@@ -59,6 +69,8 @@ data class SwarmPeerRecord(
     val lastPort: Int? = null,
     val approvedAtMs: Long? = null,
     val revokedAtMs: Long? = null,
+    val lastBluetoothAddress: String? = null,
+    val lastRelayUrl: String? = null,
 ) {
     val publicName: String get() = alias?.takeIf { it.isNotBlank() } ?: card.displayName
 }
@@ -172,15 +184,21 @@ data class SwarmPeerView(
     val profile: SwarmPeerProfile? = null,
     /** Proximidad híbrida: cerca si está online por red y la cámara detecta persona cercana. */
     val proximity: SwarmProximity = SwarmProximity.UNKNOWN,
+    val transportKind: SwarmTransportKind? = null,
+    val lastBluetoothAddress: String? = null,
+    val lastRelayUrl: String? = null,
 ) {
     val statusLabel: String
         get() = when {
             blocked -> "Bloqueado"
-            online && status == SwarmPeerStatus.PENDING -> "Cerca �� pendiente de aprobar"
-            online && status == SwarmPeerStatus.APPROVED -> "En l��nea"
-            online && status == SwarmPeerStatus.REVOKED -> "Cerca �� acceso revocado"
+            online && status == SwarmPeerStatus.PENDING -> "Cerca · pendiente de aprobar"
+            online && status == SwarmPeerStatus.APPROVED -> "En línea"
+            online && status == SwarmPeerStatus.REVOKED -> "Cerca · acceso revocado"
             else -> status.labelEs
         }
+
+    val transportLabel: String?
+        get() = transportKind?.labelEs
 }
 
 /** Estado reactivo del enjambre para Compose, ViewModel y herramientas. */
@@ -199,6 +217,13 @@ data class SwarmRuntimeState(
     val lastError: String? = null,
     val dialogue: SwarmDialogueState = SwarmDialogueState(),
     val channels: List<SwarmChannel> = emptyList(),
+    val bluetoothEnabled: Boolean = false,
+    val bluetoothActive: Boolean = false,
+    val bluetoothStatus: String = "",
+    val remoteEnabled: Boolean = false,
+    val remoteConnected: Boolean = false,
+    val remoteRelayUrl: String = SWARM_DEFAULT_RELAY_URL,
+    val remoteStatus: String = "",
 ) {
     val pendingCount: Int get() = peers.count { it.status == SwarmPeerStatus.PENDING && !it.blocked }
     val onlineCount: Int get() = peers.count { it.online && !it.blocked }

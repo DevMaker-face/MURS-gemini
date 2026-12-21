@@ -75,6 +75,12 @@ data class MurCapabilitiesConfig(
     val swarmBackgroundContinue: Boolean = false,
     /** Modo silencioso de voz (anula todo TTS salvo notificaciones críticas al usuario). */
     val voiceSilentMode: Boolean = false,
+    /** Descubrimiento y comunicación MUR-MUR por Bluetooth (BLE + L2CAP/RFCOMM). */
+    val swarmBluetoothEnabled: Boolean = false,
+    /** Comunicación MUR-MUR a distancia fuera de la LAN vía relay HTTP cifrado E2E. */
+    val swarmRemoteEnabled: Boolean = false,
+    /** URL del servidor relay para comunicación remota (por defecto https://ntfy.sh). */
+    val swarmRelayUrl: String = com.example.capabilities.swarm.SWARM_DEFAULT_RELAY_URL,
 )
 
 class MurConfigStore(private val context: Context) {

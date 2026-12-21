@@ -56,7 +56,13 @@ class SwarmPeerRegistry(
      * conocido aparece con claves/huella distintas se rechaza como cambio de
      * identidad (posible suplantación) y se deja el registro intacto.
      */
-    fun upsertSeen(card: SwarmPeerCard, host: String? = null, port: Int? = null): SwarmPeerUpsert {
+    fun upsertSeen(
+        card: SwarmPeerCard,
+        host: String? = null,
+        port: Int? = null,
+        bluetoothAddress: String? = null,
+        relayUrl: String? = null,
+    ): SwarmPeerUpsert {
         try {
             SwarmHandshake.validateCard(card)
         } catch (e: SwarmProtocolException) {
@@ -64,6 +70,8 @@ class SwarmPeerRegistry(
         }
         val cleanHost = host?.trim()?.takeIf { it.isNotEmpty() && it.length <= 64 }
         val cleanPort = port?.takeIf { it in 1..65535 }
+        val cleanBt = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() && it.length <= 32 }
+        val cleanRelay = relayUrl?.trim()?.takeIf { it.isNotEmpty() && it.length <= 256 }
         return synchronized(lock) {
             val now = clockMs()
             val current = _records.value
@@ -76,6 +84,8 @@ class SwarmPeerRegistry(
                     lastSeenAtMs = now,
                     lastHost = cleanHost,
                     lastPort = cleanPort,
+                    lastBluetoothAddress = cleanBt,
+                    lastRelayUrl = cleanRelay,
                 )
                 val next = current + record
                 commit(next)
@@ -93,6 +103,8 @@ class SwarmPeerRegistry(
                         lastSeenAtMs = maxOf(existing.lastSeenAtMs, now),
                         lastHost = cleanHost ?: existing.lastHost,
                         lastPort = cleanPort ?: existing.lastPort,
+                        lastBluetoothAddress = cleanBt ?: existing.lastBluetoothAddress,
+                        lastRelayUrl = cleanRelay ?: existing.lastRelayUrl,
                     )
                     if (updated != existing) {
                         commit(current.map { if (it.card.peerId.equals(card.peerId, ignoreCase = true)) updated else it })

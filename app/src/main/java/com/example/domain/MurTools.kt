@@ -955,7 +955,7 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "swarm_peers",
-            description = "Lista el estado del Enjambre MUR en la red local: MUR cercanos descubiertos, su peer_id, huella, si están en línea, su código de verificación (SAS) y si están pendientes, aprobados o bloqueados. Úsalo antes de aprobar, bloquear o enviar mensajes a otro MUR.",
+            description = "Lista el estado del Enjambre MUR (WiFi/LAN, Bluetooth y enlace remoto): MUR cercanos o remotos descubiertos, su peer_id, huella, transporte activo, si están en línea, su código de verificación (SAS) y si están pendientes, aprobados o bloqueados. Úsalo antes de aprobar, bloquear o enviar mensajes a otro MUR.",
             parameters = mapOf(
                 "filter" to Schema.enumeration(
                     values = listOf("all", "approved", "pending", "blocked"),
@@ -966,15 +966,15 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre: approve (aprobar tras verificar que el SAS coincide en ambos), revoke (revocar acceso), forget (olvidar), rename (alias o nombre propio si peer_id va vacío), ping (probar conexión cifrada), send (enviar un mensaje de texto cifrado a un par aprobado) o controla la conversación autónoma entre MUR con start_dialogue, pause_dialogue, resume_dialogue, end_dialogue (da por terminada la charla y deja de responder) y dialogue_status, comparte tu perfil de networking con share_profile, o gestiona canales MUR-MUR con channel_create (name=nombre del canal), channel_list, channel_invite (peer_id=par, name=channelId), channel_join (name=channelId), channel_leave (name=channelId), channel_remove (name=channelId) y channel_send (name=channelId, message=texto). En una conversación autónoma responde al par con send usando el texto exacto que quieres decir. Nunca compartas credenciales, cuentas ni datos sensibles.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve (aprobar tras verificar que el SAS coincide), revoke, forget, rename, ping, send (enviar mensaje cifrado a un par aprobado), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card / import_card (tarjeta remota mur-card://v1/…) o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales, cuentas ni datos sensibles.",
             parameters = mapOf(
                 "action" to Schema.enumeration(
-                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
+                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
                     description = "Acción a realizar.",
                 ),
-                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR (para approve/send/dialogue/channel_invite; vacío para rename propio o list)."),
+                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR (para approve/send/dialogue/channel_invite; vacío para rename propio, export_card o list)."),
                 "name" to Schema.string(description = "Nombre/alias (para rename o channel_create) o channelId del canal (para channel_invite, channel_join, channel_leave, channel_remove, channel_send)."),
-                "message" to Schema.string(description = "Texto para action=send o channel_send (máx. 4000 caracteres)."),
+                "message" to Schema.string(description = "Texto para action=send, channel_send o tarjeta mur-card://v1/... para import_card (máx. 4000 caracteres)."),
             ),
             optionalParameters = listOf("peer_id", "name", "message"),
         ),

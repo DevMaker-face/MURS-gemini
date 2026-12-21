@@ -35,4 +35,6 @@ interface SwarmController {
     fun describePeers(includeBlocked: Boolean = true): String
     fun dialogueAction(action: String, peerId: String): String
     fun describeDialogues(): String
+    fun exportInviteCard(): String = ""
+    fun importInviteCard(raw: String): String = "Importación remota no disponible."
 }
