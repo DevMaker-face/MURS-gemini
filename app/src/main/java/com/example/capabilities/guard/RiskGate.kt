@@ -55,6 +55,8 @@ object RiskGate {
         "agent_send", "agent_report", "agent_mailbox", "location_now",
         // Leer el estado del Enjambre (pares, huellas, bloqueos) es lectura local.
         "swarm_peers",
+        // Auditar uso de almacenamiento interno y espacio libre es lectura pura.
+        "storage_status",
     )
 
     private val MODERATE_TOOLS = setOf(
@@ -80,6 +82,8 @@ object RiskGate {
         "screen_look",
         // Gestionar pares y bloqueos del Enjambre modifica la confianza local.
         "swarm_peer_action", "swarm_block",
+        // Compactar y resumir datos antiguos o caché temporal (agresivo sube a SENSITIVE).
+        "storage_compact",
     )
 
     private val SENSITIVE_TOOLS = setOf(
@@ -153,6 +157,7 @@ object RiskGate {
             // sale del dispositivo y afecta a la seguridad: aprobación.
             "swarm_peer_action" -> when (arg(args, "action")?.lowercase()) {
                 "send", "enviar", "message", "mensaje", "chat" -> RiskLevel.SENSITIVE
+                "send_file", "enviar_archivo", "file" -> RiskLevel.SENSITIVE
                 "approve", "aprobar" -> RiskLevel.SENSITIVE
                 "start_dialogue", "iniciar_charla", "reanudar_charla",
                 "resume_dialogue", "reanudar_conversacion",
@@ -168,6 +173,10 @@ object RiskGate {
                 "import_card", "importar_tarjeta",
                 -> RiskLevel.MODERATE
                 "channel_send", "enviar_canal" -> RiskLevel.SENSITIVE
+                else -> null
+            }
+            "storage_compact" -> when (arg(args, "mode")?.lowercase()) {
+                "aggressive", "profunda", "agresiva", "deep", "max" -> RiskLevel.SENSITIVE
                 else -> null
             }
             else -> null

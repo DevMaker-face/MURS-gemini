@@ -105,6 +105,7 @@ fun DocumentsSheet(
     onAskRecord: (AnalyzedDocumentRecord) -> Unit,
     onReadRecordAloud: (AnalyzedDocumentRecord) -> Unit,
     onDeleteRecord: (String) -> Unit,
+    onCancelAnalysis: () -> Unit = {},
     onDismissError: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -351,6 +352,7 @@ fun DocumentsSheet(
                             isAnalyzing = analyzingDocumentId == doc.id,
                             onApprove = { always, target -> onApprove(doc, always, target) },
                             onDeny = { never, target -> onDeny(doc, never, target) },
+                            onCancelAnalysis = onCancelAnalysis,
                         )
                     }
                 }
@@ -440,6 +442,7 @@ private fun PendingDocumentConsentCard(
     isAnalyzing: Boolean,
     onApprove: (rememberAlways: Boolean, ruleTarget: String) -> Unit,
     onDeny: (rememberNever: Boolean, ruleTarget: String) -> Unit,
+    onCancelAnalysis: () -> Unit,
 ) {
     var ruleTarget by remember(doc.id) { mutableStateOf(doc.effectiveRuleTarget) }
 
@@ -549,7 +552,9 @@ private fun PendingDocumentConsentCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(vertical = 4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
                 ) {
                     CircularProgressIndicator(
                         color = Aqua,
@@ -560,7 +565,19 @@ private fun PendingDocumentConsentCard(
                         text = "Leyendo y resumiendo puntos importantes…",
                         style = MaterialTheme.typography.bodySmall,
                         color = Aqua,
+                        modifier = Modifier.weight(1f),
                     )
+                    OutlinedButton(
+                        onClick = onCancelAnalysis,
+                        border = BorderStroke(1.dp, CopperHot.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CopperHot),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("doc_cancel_analysis_${doc.id}"),
+                    ) {
+                        Text("Cancelar", fontSize = 12.sp)
+                    }
                 }
             } else {
                 FlowRow(

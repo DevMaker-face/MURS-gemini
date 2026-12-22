@@ -167,6 +167,18 @@ class SwarmHub(
     ) -> Unit = { _, _, _ -> }
     @Volatile
     private var onPeerConnectedCb: (peerId: String, peerName: String) -> Unit = { _, _ -> }
+    @Volatile
+    private var onPeerFileReceivedCb: (
+        peerId: String,
+        peerName: String,
+        relativePath: String,
+        fileName: String,
+        totalBytes: Long,
+        sha256Short: String,
+        note: String,
+    ) -> Unit = { _, _, _, _, _, _, _ -> }
+    private val pcWorkspace = com.example.capabilities.pc.PcWorkspace(File(appContext.filesDir, "workspace"))
+    private val fileReassembler = SwarmFileReassembler(pcWorkspace, clockMs)
     private val networkingJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -204,6 +216,21 @@ class SwarmHub(
         listener: (peerId: String, peerName: String) -> Unit,
     ) {
         onPeerConnectedCb = listener
+    }
+
+    /** Notifica cuando un archivo colaborativo recibido de un par aprobado queda guardado en workspace/swarm_inbox/. */
+    fun setPeerFileReceivedListener(
+        listener: (
+            peerId: String,
+            peerName: String,
+            relativePath: String,
+            fileName: String,
+            totalBytes: Long,
+            sha256Short: String,
+            note: String,
+        ) -> Unit,
+    ) {
+        onPeerFileReceivedCb = listener
     }
 
     fun detachCallbacks(owner: Any) {
@@ -1434,7 +1461,66 @@ class SwarmHub(
                 if (blockRegistry.isBlocked(record.card.peerId, record.card.fingerprint)) return
                 handleChannelEvent(session.peerCard.peerId, record.publicName, inbound.text)
             }
+            "file_chunk" -> {
+                val record = registry.find(session.peerCard.peerId) ?: return
+                if (record.status != SwarmPeerStatus.APPROVED) return
+                if (blockRegistry.isBlocked(record.card.peerId, record.card.fingerprint)) return
+                handleInboundFileChunk(record, inbound.text)
+            }
             else -> { }
+        }
+    }
+
+    private fun handleInboundFileChunk(record: SwarmPeerRecord, rawJson: String) {
+        val chunk = runCatching {
+            networkingJson.decodeFromString(SwarmFileChunkPayload.serializer(), rawJson)
+        }.getOrElse {
+            addAlert(
+                kind = SwarmAlertKind.WARNING,
+                peerId = record.card.peerId,
+                message = "Bloque de archivo inválido recibido de ${record.publicName}; descartado.",
+                notify = false,
+            )
+            return
+        }
+        when (val res = fileReassembler.acceptChunk(record.card.peerId, record.publicName, chunk)) {
+            is InboundFileResult.Progress -> Unit
+            is InboundFileResult.Rejected -> {
+                addAlert(
+                    kind = SwarmAlertKind.WARNING,
+                    peerId = record.card.peerId,
+                    message = "Rechacé un archivo de ${record.publicName}: ${res.reason}",
+                    notify = false,
+                )
+            }
+            is InboundFileResult.Completed -> {
+                val sizeText = SwarmFileTransfer.formatBytes(res.totalBytes)
+                val noteSuffix = if (res.note.isNotBlank()) " · Nota: ${res.note}" else ""
+                val summary = "Archivo «${res.fileName}» ($sizeText, sha256:${res.sha256Short}) guardado en workspace/${res.relativePath} (sin ejecutar)$noteSuffix"
+                inbox.add(
+                    peerId = record.card.peerId,
+                    peerName = record.publicName,
+                    text = summary,
+                    safetyLabel = "Archivo · Recibido",
+                )
+                addAlert(
+                    kind = SwarmAlertKind.INFO,
+                    peerId = record.card.peerId,
+                    message = "Archivo recibido del MUR «${record.publicName}» (no del usuario): ${res.fileName} ($sizeText) en workspace/${res.relativePath}.",
+                    notify = true,
+                )
+                runCatching {
+                    onPeerFileReceivedCb(
+                        record.card.peerId,
+                        record.publicName,
+                        res.relativePath,
+                        res.fileName,
+                        res.totalBytes,
+                        res.sha256Short,
+                        res.note,
+                    )
+                }
+            }
         }
     }
 
@@ -1961,6 +2047,7 @@ class SwarmHub(
             reason = "Par bloqueado",
             cooldownMs = 0L,
         )
+        fileReassembler.clearPeer(rec.card.peerId)
         closePeerConnection(rec.card.peerId)
         val until = entry.expiresAtMs?.let { " temporalmente" }.orEmpty()
         return "Bloqueé${until} a ${rec.publicName} (${cat.labelEs}). Sus mensajes se descartan y quedan en cuarentena local."
@@ -2064,8 +2151,82 @@ class SwarmHub(
                 val cardText = message.ifBlank { name }
                 if (cardText.isBlank()) "Pega la tarjeta `mur-card://v1/…` en message o name." else importInviteCard(cardText)
             }
-            else -> "Acción desconocida. Usa approve, revoke, forget, rename, ping, send, start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status, share_profile, export_card, import_card, channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove o channel_send."
+            "list_files", "listar_archivos", "workspace_files" -> {
+                val files = listShareableFiles()
+                if (files.isEmpty()) {
+                    "No hay archivos compartibles en tu PC (workspace/)."
+                } else {
+                    files.joinToString("\n") { "- ${it.relativePath} (${SwarmFileTransfer.formatBytes(it.size)})" }
+                }
+            }
+            "send_file", "enviar_archivo", "file" -> {
+                val path = name.ifBlank { message }
+                val note = if (name.isNotBlank()) message else ""
+                if (peerId.isBlank()) {
+                    "Indica peer_id del par aprobado."
+                } else if (path.isBlank()) {
+                    "Indica la ruta relativa dentro de workspace/."
+                } else {
+                    sendWorkspaceFile(peerId, path, note)
+                }
+            }
+            else -> "Acción desconocida. Usa approve, revoke, forget, rename, ping, send, send_file, list_files, start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status, share_profile, export_card, import_card, channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove o channel_send."
         }
+
+    override fun listShareableFiles(): List<com.example.capabilities.pc.PcFileEntry> =
+        SwarmFileTransfer.listShareableWorkspaceFiles(pcWorkspace)
+
+    override suspend fun sendWorkspaceFile(
+        peerId: String,
+        relativePath: String,
+        note: String,
+    ): String = withContext(Dispatchers.IO) {
+        val rec = registry.find(peerId) ?: return@withContext "No conozco ese MUR ($peerId)."
+        if (rec.status != SwarmPeerStatus.APPROVED) {
+            return@withContext "Solo puedes enviar archivos a un MUR aprobado (estado actual: ${rec.status.labelEs})."
+        }
+        if (blockRegistry.isBlocked(rec.card.peerId, rec.card.fingerprint)) {
+            return@withContext "${rec.publicName} está bloqueado localmente."
+        }
+        val conn = activeConnection(rec.card.peerId.lowercase())
+            ?: return@withContext "${rec.publicName} no está conectado ahora mismo."
+
+        val prepared = SwarmFileTransfer.prepareOutbound(
+            workspace = pcWorkspace,
+            relativePath = relativePath,
+            note = note,
+        )
+        val ready = when (prepared) {
+            is OutboundFileResult.Rejected -> return@withContext prepared.reason
+            is OutboundFileResult.Ready -> prepared
+        }
+
+        var sentCount = 0
+        for (chunk in ready.chunks) {
+            if (conn.isClosed) {
+                return@withContext "Se perdió la conexión con ${rec.publicName} tras enviar $sentCount/${ready.chunks.size} bloques."
+            }
+            val encoded = networkingJson.encodeToString(SwarmFileChunkPayload.serializer(), chunk)
+            if (encoded.length > SWARM_MAX_FILE_FRAME_CHARS) {
+                return@withContext "El bloque $sentCount superó el tamaño máximo cifrable."
+            }
+            conn.sendData("file_chunk", encoded)
+                ?: return@withContext "No pude enviar el bloque ${chunk.chunkIndex + 1}/${ready.chunks.size} a ${rec.publicName}."
+            sentCount += 1
+            if (sentCount < ready.chunks.size) {
+                delay(20L)
+            }
+        }
+        val sizeText = SwarmFileTransfer.formatBytes(ready.totalBytes)
+        val shaShort = ready.sha256.take(12)
+        inbox.add(
+            peerId = rec.card.peerId,
+            peerName = rec.publicName,
+            text = "Archivo «${ready.fileName}» ($sizeText, ${ready.chunks.size} bloques, sha256:$shaShort) enviado desde workspace/${ready.relativePath}.",
+            safetyLabel = "Archivo · Enviado",
+        )
+        "Envié «${ready.fileName}» ($sizeText, sha256:$shaShort) cifrado a ${rec.publicName} en ${ready.chunks.size} bloque(s). Quedará guardado en su workspace/swarm_inbox/ sin ejecutarse."
+    }
 
     override fun exportInviteCard(): String {
         val own = _identity.value ?: identityManager.loadOrCreate().also { _identity.value = it }

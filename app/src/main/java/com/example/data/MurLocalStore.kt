@@ -229,6 +229,11 @@ class MurLocalStore(private val context: Context) {
         tasksFile.writeText(json.encodeToString(TasksWrapper(tasks)))
     }
 
+    @Synchronized
+    fun replaceTasks(tasks: List<MurTask>) {
+        writeTasks(tasks)
+    }
+
     fun createTask(title: String, description: String = "", acceptance: String = "", auto: Boolean = false): MurTask {
         val list = readTasks().toMutableList()
         val task = MurTask(
@@ -377,6 +382,11 @@ class MurLocalStore(private val context: Context) {
     fun deleteLearnedTrait(traitId: String) {
         val filtered = readLearnedTraits().filterNot { it.id == traitId }
         writeLearnedTraits(filtered)
+    }
+
+    @Synchronized
+    fun replaceLearnedTraits(traits: List<LearnedUserTrait>) {
+        writeLearnedTraits(traits)
     }
 
     fun recordNotificationHabit(senderOrApp: String, appName: String, actionTaken: String) {
@@ -768,6 +778,11 @@ class MurLocalStore(private val context: Context) {
         analyzedDocumentsFile.writeText(json.encodeToString(AnalyzedDocumentsWrapper(updated)))
     }
 
+    @Synchronized
+    fun replaceAnalyzedDocuments(records: List<AnalyzedDocumentRecord>) {
+        analyzedDocumentsFile.writeText(json.encodeToString(AnalyzedDocumentsWrapper(records)))
+    }
+
     // --- Programs & Automation Scripts ---
     private val programsFile: File by lazy { File(dataDir, "programs.json") }
 
@@ -800,6 +815,11 @@ class MurLocalStore(private val context: Context) {
         }
         programsFile.writeText(json.encodeToString(ProgramsWrapper(list)))
         return program
+    }
+
+    @Synchronized
+    fun replacePrograms(programs: List<MurProgram>) {
+        programsFile.writeText(json.encodeToString(ProgramsWrapper(programs)))
     }
 
     fun programsDigest(): String {

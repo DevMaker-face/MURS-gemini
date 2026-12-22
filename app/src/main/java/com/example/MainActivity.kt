@@ -33,10 +33,17 @@ class MainActivity : ComponentActivity() {
 
     private fun handleShareIntent(incoming: Intent?) {
         if (incoming == null) return
+        if ((incoming.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
+        val extraReferrer = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            incoming.getParcelableExtra(Intent.EXTRA_REFERRER, android.net.Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            incoming.getParcelableExtra(Intent.EXTRA_REFERRER)
+        }
         val accepted = SharedDocumentInbox.enqueueFromIntent(
-            context = this,
+            context = applicationContext,
             intent = incoming,
-            referrerUri = referrer,
+            referrerUri = referrer ?: extraReferrer,
         )
         if (accepted) {
             // Clear action so recreating the activity never re-imports the same share intent.

@@ -117,6 +117,64 @@ class MurMemoryDocs(private val dir: File) {
         return lines.takeLast(maxLines.coerceAtLeast(1)).joinToString("\n")
     }
 
+    /**
+     * Deduplica bullets equivalentes y acota el documento a [maxBytes] conservando
+     * los encabezados y los hechos más recientes. Devuelve cuántas líneas se quitaron.
+     */
+    fun deduplicateAndCompact(kind: MemoryDocKind, maxBytes: Int = MAX_DOC_BYTES): Int {
+        val file = fileFor(kind)
+        if (!file.exists()) return 0
+        val original = runCatching { file.readText() }.getOrNull().orEmpty()
+        if (original.isBlank()) return 0
+        val rawLines = original.lines()
+        val seen = LinkedHashSet<String>()
+        val dedupedRev = mutableListOf<String>()
+        var removed = 0
+        // Recorremos desde el final para preservar los hechos más recientes ante duplicados.
+        for (line in rawLines.asReversed()) {
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> continue
+                trimmed.startsWith("#") -> dedupedRev += line
+                else -> {
+                    val key = normalizeForCompare(trimmed.trimStart('-', '*', ' '))
+                    if (key.isEmpty()) {
+                        removed++
+                    } else if (seen.add(key)) {
+                        dedupedRev += line
+                    } else {
+                        removed++
+                    }
+                }
+            }
+        }
+        val lines = dedupedRev.asReversed().toMutableList()
+        var current = lines.joinToString("\n").trim()
+        val targetBytes = maxBytes.coerceIn(2048, MAX_DOC_BYTES)
+        var idx = 0
+        while (current.toByteArray(Charsets.UTF_8).size > targetBytes && idx < lines.size) {
+            if (!lines[idx].trimStart().startsWith("#")) {
+                lines.removeAt(idx)
+                removed++
+                current = lines.joinToString("\n").trim()
+            } else {
+                idx++
+            }
+        }
+        if (removed > 0) {
+            runCatching {
+                dir.mkdirs()
+                val tmp = File(dir, "${file.name}.tmp")
+                tmp.writeText(current)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(current)
+                    tmp.delete()
+                }
+            }
+        }
+        return removed
+    }
+
     private fun fileFor(kind: MemoryDocKind): File = File(dir, kind.fileName)
 
     private fun normalizeForCompare(value: String): String =

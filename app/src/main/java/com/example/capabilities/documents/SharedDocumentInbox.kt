@@ -7,61 +7,108 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "SharedDocumentInbox"
 private const val MAX_PENDING_ITEMS = 12
+private const val METADATA_TIMEOUT_MS = 2_500L
 
 /**
  * Buzón en memoria para documentos compartidos hacia MUR (Sharesheet, Abrir con, selector SAF).
  * GARANTÍA DE PRIVACIDAD: esta clase JAMÁS llama a `contentResolver.openInputStream(uri)`.
- * Solo inspecciona metadatos seguros (`DISPLAY_NAME`, `SIZE`, `MIME_TYPE` y pistas del Intent).
+ * Solo inspecciona metadatos seguros (`DISPLAY_NAME`, `SIZE`, `MIME_TYPE` y pistas del Intent)
+ * en `Dispatchers.IO` con timeout acotado para no colgar jamás el hilo principal.
  */
 object SharedDocumentInbox {
 
     private val seq = AtomicInteger(1)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _pending = MutableStateFlow<List<PendingSharedDocument>>(emptyList())
     val pending: StateFlow<List<PendingSharedDocument>> = _pending.asStateFlow()
 
+    data class ShareIntentSnapshot(
+        val uris: List<Uri>,
+        val fallbackMime: String?,
+        val sourcePackage: String,
+        val subject: String,
+        val extraText: String,
+        val emails: List<String>,
+    )
+
+    internal fun extractShareIntentSnapshot(
+        packageName: String,
+        intent: Intent,
+        referrerUri: Uri? = null,
+    ): ShareIntentSnapshot? {
+        intent.action ?: return null
+        val uris = extractUris(intent)
+        if (uris.isEmpty()) return null
+        val sourcePkg = resolveSourcePackage(packageName, referrerUri)
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
+            .ifBlank { intent.getStringExtra(Intent.EXTRA_TITLE).orEmpty() }
+            .take(140)
+        val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(300)
+        val emails = intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.toList().orEmpty()
+        return ShareIntentSnapshot(
+            uris = uris,
+            fallbackMime = intent.type,
+            sourcePackage = sourcePkg,
+            subject = subject,
+            extraText = extraText,
+            emails = emails,
+        )
+    }
+
     /**
-     * Procesa un Intent entrante de compartir/abrir. Devuelve `true` si contenía
-     * al menos un URI de documento válido y seguro.
+     * Procesa un Intent entrante de compartir/abrir sin bloquear el hilo principal.
+     * Devuelve `true` inmediatamente si contiene al menos un URI externo válido y seguro.
      */
     fun enqueueFromIntent(
         context: Context,
         intent: Intent,
         referrerUri: Uri? = null,
     ): Boolean {
-        val action = intent.action ?: return false
-        val uris = extractUris(intent)
-        if (uris.isEmpty()) return false
+        val snapshot = extractShareIntentSnapshot(context.packageName, intent, referrerUri) ?: return false
+        val safeUris = snapshot.uris.filter { isSafeExternalUri(context, it) }.take(5)
+        if (safeUris.isEmpty()) {
+            snapshot.uris.forEach { uri ->
+                Log.w(TAG, "Rejected unsafe URI scheme or internal path: ${uri.scheme}")
+            }
+            return false
+        }
+        val appContext = context.applicationContext
+        val cleanSnapshot = snapshot.copy(uris = safeUris)
+        ioScope.launch {
+            enqueueSnapshotOnIo(appContext, cleanSnapshot)
+        }
+        return true
+    }
 
-        val sourcePkg = resolveSourcePackage(context, referrerUri)
-        val sourceApp = friendlySourceApp(context, sourcePkg)
-        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty()
-            .ifBlank { intent.getStringExtra(Intent.EXTRA_TITLE).orEmpty() }
-            .take(140)
-        val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(300)
-        val emails = intent.getStringArrayExtra(Intent.EXTRA_EMAIL)?.toList().orEmpty()
+    private suspend fun enqueueSnapshotOnIo(context: Context, snapshot: ShareIntentSnapshot) {
+        val sourceApp = withTimeoutOrNull(1_500L) {
+            friendlySourceApp(context, snapshot.sourcePackage)
+        } ?: snapshot.sourcePackage.substringAfterLast('.').ifBlank { "Compartido" }
         val senderHint = DocumentAccessEngine.inferSenderHint(
-            subject = subject,
-            extraText = extraText,
-            emails = emails,
+            subject = snapshot.subject,
+            extraText = snapshot.extraText,
+            emails = snapshot.emails,
             sourceApp = sourceApp,
         )
-
-        var added = 0
-        for (uri in uris.take(5)) {
-            if (!isSafeExternalUri(context, uri)) {
-                Log.w(TAG, "Rejected unsafe URI scheme or internal path: ${uri.scheme}")
-                continue
-            }
-            val meta = querySafeMetadata(context, uri, intent.type)
+        for (uri in snapshot.uris) {
+            val meta = withTimeoutOrNull(METADATA_TIMEOUT_MS) {
+                querySafeMetadata(context, uri, snapshot.fallbackMime)
+            } ?: fallbackMetadataFromUri(uri, snapshot.fallbackMime)
             val doc = PendingSharedDocument(
                 id = "doc_${System.currentTimeMillis().toString(36)}_${seq.getAndIncrement()}",
                 uriString = uri.toString(),
@@ -69,33 +116,36 @@ object SharedDocumentInbox {
                 mimeType = meta.mimeType,
                 sizeBytes = meta.sizeBytes,
                 sourceApp = sourceApp,
-                sourcePackage = sourcePkg,
+                sourcePackage = snapshot.sourcePackage,
                 senderHint = senderHint,
-                subjectHint = subject,
+                subjectHint = snapshot.subject,
             )
             addPending(doc)
-            added++
         }
-        return added > 0
     }
 
     /**
-     * Agrega un documento elegido manualmente por la persona con el selector cero-permisos (SAF).
+     * Agrega un documento elegido manualmente por la persona con el selector cero-permisos (SAF)
+     * en segundo plano y con timeout acotado.
      */
-    fun enqueueFromPicker(
+    suspend fun enqueueFromPicker(
         context: Context,
         uri: Uri,
         sourceLabel: String = "Selector",
-    ): PendingSharedDocument? {
-        if (!isSafeExternalUri(context, uri)) return null
-        // Intenta mantener permiso de lectura solo si el proveedor lo ofrece; no lee ningún byte.
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
+    ): PendingSharedDocument? = withContext(Dispatchers.IO) {
+        if (!isSafeExternalUri(context, uri)) return@withContext null
+        val appContext = context.applicationContext
+        withTimeoutOrNull(1_500L) {
+            runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }
         }
-        val meta = querySafeMetadata(context, uri, null)
+        val meta = withTimeoutOrNull(METADATA_TIMEOUT_MS) {
+            querySafeMetadata(appContext, uri, null)
+        } ?: fallbackMetadataFromUri(uri, null)
         val doc = PendingSharedDocument(
             id = "doc_${System.currentTimeMillis().toString(36)}_${seq.getAndIncrement()}",
             uriString = uri.toString(),
@@ -107,7 +157,7 @@ object SharedDocumentInbox {
             senderHint = "",
         )
         addPending(doc)
-        return doc
+        doc
     }
 
     fun remove(docId: String) {
@@ -229,6 +279,23 @@ object SharedDocumentInbox {
         )
     }
 
+    private fun fallbackMetadataFromUri(uri: Uri, fallbackMime: String?): SafeDocMeta {
+        val cleanName = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.replace(Regex("[\\r\\n/\\\\]"), "_")
+            ?.trim()
+            ?.take(120)
+            .orEmpty()
+            .ifBlank { "Documento compartido" }
+        val resolvedMime = fallbackMime?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: inferMimeFromName(cleanName)
+        return SafeDocMeta(
+            displayName = cleanName,
+            mimeType = resolvedMime,
+            sizeBytes = -1L,
+        )
+    }
+
     private fun inferMimeFromName(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
         "pdf" -> "application/pdf"
         "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -248,9 +315,9 @@ object SharedDocumentInbox {
         else -> "application/octet-stream"
     }
 
-    private fun resolveSourcePackage(context: Context, referrerUri: Uri?): String {
+    private fun resolveSourcePackage(selfPackageName: String, referrerUri: Uri?): String {
         val raw = referrerUri?.takeIf { it.scheme == "android-app" }?.host.orEmpty()
-        return if (raw.equals(context.packageName, ignoreCase = true)) "" else raw
+        return if (raw.equals(selfPackageName, ignoreCase = true)) "" else raw
     }
 
     private fun friendlySourceApp(context: Context, pkg: String): String {

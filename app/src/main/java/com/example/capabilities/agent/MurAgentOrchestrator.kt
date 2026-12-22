@@ -1264,6 +1264,21 @@ class MurAgentOrchestrator(
         persistSessions()
     }
 
+    fun pruneFinishedSessions(maxFinishedKept: Int): Int {
+        var removed = 0
+        _sessions.update { current ->
+            val live = current.filter { it.status.isLive }
+            val finished = current.filterNot { it.status.isLive }
+            val keptFinished = finished.takeLast(maxFinishedKept.coerceAtLeast(0))
+            val keptIds = (live + keptFinished).mapTo(HashSet()) { it.id }
+            val result = current.filter { it.id in keptIds }
+            removed = current.size - result.size
+            result
+        }
+        if (removed > 0) persistSessions()
+        return removed
+    }
+
     fun shutdown() {
         persistSessions()
         scope.cancel()

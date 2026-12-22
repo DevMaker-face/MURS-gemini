@@ -146,16 +146,27 @@ fun MurAccountSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(imageVector = Icons.Filled.AccountCircle, contentDescription = null, tint = Aqua)
                     Column {
-                        Text("MUR · su ficha y su cuenta", style = MaterialTheme.typography.headlineSmall, color = Bone)
+                        Text(
+                            text = "MUR · su ficha y su cuenta",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Bone,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Text(
                             text = if (accountConfigured) "Identidad y cuenta de Google listas" else "Completa su identidad y su correo",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (accountConfigured) Aqua else Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

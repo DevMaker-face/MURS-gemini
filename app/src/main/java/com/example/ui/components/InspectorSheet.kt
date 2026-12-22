@@ -15,14 +15,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -50,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -79,6 +85,11 @@ import com.example.ui.theme.Ink2
 import com.example.ui.theme.Line
 import com.example.ui.theme.Muted
 import com.example.ui.theme.StageMid
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import com.example.capabilities.memory.CompactionMode
+import com.example.capabilities.memory.StoragePressureLevel
+import com.example.capabilities.memory.StorageReport
 import com.example.ui.MemoryDocState
 import java.time.Instant
 import java.time.ZoneId
@@ -128,6 +139,9 @@ fun InspectorSheet(
     onSelectCameraInterval: (Int) -> Unit = {},
     onSelectCameraLens: (CameraLensPreference) -> Unit = {},
     onLookWithCameraNow: () -> Unit = {},
+    storageReport: StorageReport? = null,
+    storageCompacting: Boolean = false,
+    onCompactStorage: (CompactionMode) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
@@ -228,7 +242,14 @@ fun InspectorSheet(
                     onLookWithCameraNow = onLookWithCameraNow,
                 )
                 1 -> TasksTabContent(tasks, onToggleTask)
-                2 -> MemoryTabContent(memoryLines, memoryDocs, onSaveMemoryDoc)
+                2 -> MemoryTabContent(
+                    memoryLines = memoryLines,
+                    memoryDocs = memoryDocs,
+                    onSave = onSaveMemoryDoc,
+                    storageReport = storageReport,
+                    storageCompacting = storageCompacting,
+                    onCompactStorage = onCompactStorage,
+                )
                 3 -> RoutinesTabContent(
                     routines = routines,
                     pendingDeliveries = pendingRoutineDeliveries,
@@ -491,26 +512,39 @@ private fun TasksTabContent(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MemoryTabContent(
+internal fun MemoryTabContent(
     memoryLines: List<String>,
     memoryDocs: List<MemoryDocState>,
     onSave: (String, String) -> Unit,
+    storageReport: StorageReport? = null,
+    storageCompacting: Boolean = false,
+    onCompactStorage: (CompactionMode) -> Unit = {},
+    maxHeight: androidx.compose.ui.unit.Dp = 560.dp,
 ) {
-    // Respaldo: si aún no hay documentos vivos, se muestra la memoria por líneas.
-    if (memoryDocs.isEmpty()) {
-        if (memoryLines.isEmpty()) {
-            Text(
-                text = "La memoria persistente está vacía por ahora.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Muted,
-            )
-            return
-        }
-        LazyColumn(
-            modifier = Modifier.heightIn(max = 380.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(memoryLines.reversed()) { line ->
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        StorageCompactionPanel(
+            report = storageReport,
+            compacting = storageCompacting,
+            onCompact = onCompactStorage,
+        )
+
+        // Respaldo: si aún no hay documentos vivos, se muestra la memoria por líneas.
+        if (memoryDocs.isEmpty()) {
+            if (memoryLines.isEmpty()) {
+                Text(
+                    text = "La memoria persistente está vacía por ahora.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Muted,
+                )
+                return@Column
+            }
+            memoryLines.reversed().forEach { line ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = StageMid,
@@ -525,16 +559,14 @@ private fun MemoryTabContent(
                     )
                 }
             }
+            return@Column
         }
-        return
-    }
 
-    var selectedKind by remember { mutableStateOf(memoryDocs.first().kind) }
-    val current = memoryDocs.firstOrNull { it.kind == selectedKind } ?: memoryDocs.first()
-    var draft by remember(current.kind, current.content) { mutableStateOf(current.content) }
-    val dirty = draft.trim() != current.content.trim()
+        var selectedKind by remember { mutableStateOf(memoryDocs.first().kind) }
+        val current = memoryDocs.firstOrNull { it.kind == selectedKind } ?: memoryDocs.first()
+        var draft by remember(current.kind, current.content) { mutableStateOf(current.content) }
+        val dirty = draft.trim() != current.content.trim()
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -546,14 +578,15 @@ private fun MemoryTabContent(
                     color = if (selected) Copper.copy(alpha = 0.25f) else StageMid,
                     border = BorderStroke(1.dp, if (selected) CopperHot else Line),
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clickable { selectedKind = doc.kind }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
                         .testTag("memory_doc_chip_${doc.kind.lowercase()}"),
                 ) {
                     Text(
                         text = doc.title,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (selected) Bone else Muted,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                     )
                 }
             }
@@ -570,10 +603,10 @@ private fun MemoryTabContent(
             onValueChange = { draft = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 200.dp)
+                .heightIn(min = 180.dp)
                 .testTag("memory_doc_input"),
             colors = inspectorFieldColors(),
-            maxLines = 14,
+            maxLines = 12,
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -581,7 +614,9 @@ private fun MemoryTabContent(
                 onClick = { onSave(current.kind, draft) },
                 enabled = dirty,
                 colors = ButtonDefaults.buttonColors(containerColor = Copper, contentColor = Bone),
-                modifier = Modifier.testTag("memory_doc_save_button"),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("memory_doc_save_button"),
             ) {
                 Text(if (dirty) "Guardar cambios" else "Guardado")
             }
@@ -589,6 +624,7 @@ private fun MemoryTabContent(
                 onClick = { draft = current.content },
                 enabled = dirty,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Bone),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text("Descartar")
             }
@@ -599,6 +635,192 @@ private fun MemoryTabContent(
             style = MaterialTheme.typography.labelSmall,
             color = Muted,
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StorageCompactionPanel(
+    report: StorageReport?,
+    compacting: Boolean,
+    onCompact: (CompactionMode) -> Unit,
+) {
+    val badgeColor = when (report?.pressure) {
+        StoragePressureLevel.CRITICAL -> Danger
+        StoragePressureLevel.HIGH -> CopperHot
+        StoragePressureLevel.MODERATE -> Copper
+        else -> Aqua
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = StageMid,
+        border = BorderStroke(1.dp, if (report?.pressure == StoragePressureLevel.HIGH || report?.pressure == StoragePressureLevel.CRITICAL) badgeColor.copy(alpha = 0.7f) else Line),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("storage_compaction_panel"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Storage,
+                        contentDescription = null,
+                        tint = Aqua,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Almacenamiento y compactación",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Bone,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (report != null) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f)),
+                    ) {
+                        Text(
+                            text = report.pressure.labelEs,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeColor,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            if (report == null) {
+                Text(
+                    text = "Calculando uso de almacenamiento…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Muted,
+                )
+            } else {
+                val ratio = if (report.deviceTotalBytes > 0L) {
+                    ((report.deviceTotalBytes - report.effectiveFreeBytes).toFloat() / report.deviceTotalBytes.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                Text(
+                    text = buildString {
+                        append("MUR ocupa ${StorageReport.formatBytes(report.appTotalBytes)}")
+                        if (report.effectiveFreeBytes > 0L) {
+                            append(" · Libre/asignable: ${StorageReport.formatBytes(report.effectiveFreeBytes)}")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Bone,
+                )
+                if (report.deviceTotalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { ratio },
+                        color = badgeColor,
+                        trackColor = Line,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    report.categories.filter { it.bytes > 0L }.forEach { usage ->
+                        val protectedTag = if (usage.category.protected) " 🔒" else ""
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Ink2,
+                            border = BorderStroke(1.dp, Line),
+                        ) {
+                            Text(
+                                text = "${usage.category.labelEs}: ${StorageReport.formatBytes(usage.bytes)}$protectedTag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "Protege SOUL.md, USER.md, reglas, enjambre, avatares y tareas abiertas. " +
+                        "Compactable: ~${StorageReport.formatBytes(report.estimatedReclaimableBytes)} " +
+                        "(${report.doneTasksCount} tareas cerradas, ${report.processedMailboxCount} msgs procesados).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Muted,
+                )
+                if (report.lastCompactionSummary.isNotBlank()) {
+                    Text(
+                        text = "Última: ${report.lastCompactionSummary}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Aqua,
+                    )
+                }
+            }
+
+            if (compacting) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = Aqua,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Compactando y resumiendo registros…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Aqua,
+                    )
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onCompact(CompactionMode.COMPACT_SUMMARIZE) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Copper, contentColor = Bone),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_compact_summarize_button"),
+                    ) {
+                        Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Compactar y resumir", fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { onCompact(CompactionMode.AGGRESSIVE) },
+                        border = BorderStroke(1.dp, CopperHot.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CopperHot),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("storage_compact_aggressive_button"),
+                    ) {
+                        Text("Limpieza profunda", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
     }
 }
 

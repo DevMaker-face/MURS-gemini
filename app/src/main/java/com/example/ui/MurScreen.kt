@@ -24,11 +24,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -118,6 +121,7 @@ import com.example.ui.theme.Muted
 import com.example.ui.theme.SurfaceGlass
 import com.example.ui.theme.ToastBg
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MurScreen(
     viewModel: MurViewModel = viewModel(),
@@ -298,8 +302,10 @@ fun MurScreen(
         }
     }
 
-    BackHandler(enabled = state.notificationBridgeOpen || state.inspectorOpen || mcpSheetOpen || swarmSheetOpen || pcWindowOpen || accountSheetOpen || state.presentationMode || state.browser.visible || state.tvMode || state.panelOpen) {
+    BackHandler(enabled = state.documentsSheetOpen || state.networkingSheetOpen || state.notificationBridgeOpen || state.inspectorOpen || mcpSheetOpen || swarmSheetOpen || pcWindowOpen || accountSheetOpen || state.presentationMode || state.browser.visible || state.tvMode || state.panelOpen) {
         when {
+            state.documentsSheetOpen -> viewModel.setDocumentsSheetOpen(false)
+            state.networkingSheetOpen -> viewModel.setNetworkingSheetOpen(false)
             state.notificationBridgeOpen -> viewModel.setNotificationBridgeOpen(false)
             state.inspectorOpen -> viewModel.setInspectorOpen(false)
             mcpSheetOpen -> mcpSheetOpen = false
@@ -567,39 +573,76 @@ fun MurScreen(
                             color = Bone,
                         )
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Surface(
+                                onClick = { viewModel.respondToApproval(ApprovalResponse.DENY) },
                                 shape = RoundedCornerShape(999.dp),
                                 color = Ink2.copy(alpha = 0.7f),
                                 border = BorderStroke(1.dp, Line),
                                 modifier = Modifier
-                                    .clickable { viewModel.respondToApproval(ApprovalResponse.DENY) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("approval_deny_button"),
                             ) {
-                                Text(stringResource(R.string.btn_deny), style = MaterialTheme.typography.labelMedium, color = Muted)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_deny),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Muted,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                             Surface(
+                                onClick = { viewModel.respondToApproval(ApprovalResponse.ONCE) },
                                 shape = RoundedCornerShape(999.dp),
                                 color = Ink2.copy(alpha = 0.7f),
                                 border = BorderStroke(1.dp, Line),
                                 modifier = Modifier
-                                    .clickable { viewModel.respondToApproval(ApprovalResponse.ONCE) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("approval_once_button"),
                             ) {
-                                Text(stringResource(R.string.btn_allow_once), style = MaterialTheme.typography.labelMedium, color = Bone)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_allow_once),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Bone,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                             Surface(
+                                onClick = { viewModel.respondToApproval(ApprovalResponse.ALWAYS) },
                                 shape = RoundedCornerShape(999.dp),
                                 color = Copper.copy(alpha = 0.28f),
                                 border = BorderStroke(1.dp, Copper),
                                 modifier = Modifier
-                                    .clickable { viewModel.respondToApproval(ApprovalResponse.ALWAYS) }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("approval_always_button"),
                             ) {
-                                Text(stringResource(R.string.btn_allow_always), style = MaterialTheme.typography.labelMedium, color = Bone)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.btn_allow_always),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Bone,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
@@ -913,6 +956,9 @@ fun MurScreen(
                     cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                 }
             },
+            storageReport = state.storageReport,
+            storageCompacting = state.storageCompacting,
+            onCompactStorage = viewModel::compactStorage,
             onDismiss = { viewModel.setInspectorOpen(false) },
         )
 
@@ -970,6 +1016,7 @@ fun MurScreen(
             onAskRecord = viewModel::askAboutAnalyzedDocument,
             onReadRecordAloud = viewModel::readAnalyzedDocumentAloud,
             onDeleteRecord = viewModel::deleteAnalyzedDocument,
+            onCancelAnalysis = viewModel::cancelDocumentAnalysis,
             onDismissError = viewModel::clearDocumentError,
             onDismiss = { viewModel.setDocumentsSheetOpen(false) },
         )
@@ -1057,6 +1104,8 @@ fun MurScreen(
                 viewModel.setNetworkingSheetOpen(true)
             },
             networkingPendingCount = networkingState.pendingCount,
+            onListShareableFiles = viewModel::listShareableSwarmFiles,
+            onSendFile = { peerId, path, note -> viewModel.sendSwarmWorkspaceFile(peerId, path, note) },
             onToggleBluetooth = { enabled ->
                 if (enabled) {
                     val missing = com.example.capabilities.swarm.SwarmBtPermissions.missingPermissions(context)
@@ -1147,7 +1196,7 @@ fun MurScreen(
 }
 
 @Composable
-private fun TopBar(
+internal fun TopBar(
     status: PresenceStatus,
     panelOpen: Boolean,
     isWide: Boolean,
@@ -1337,7 +1386,7 @@ private fun TopBar(
 }
 
 @Composable
-private fun SubtitlesOverlay(
+internal fun SubtitlesOverlay(
     text: String,
     interim: Boolean,
     tvMode: Boolean,

@@ -112,19 +112,28 @@ object SwarmSafetyGate {
     private val emailPattern = Regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b")
 
     /**
-     * Filtro de salida para mensajes hacia otros MUR: nunca se envían
-     * credenciales, tokens ni cuentas personales. Devuelve el motivo del
-     * rechazo o null si el texto es apto.
+     * Detecta únicamente credenciales, tokens, contraseñas o claves privadas.
+     * Reutilizado tanto por el chat saliente como por los archivos de texto del workspace.
      */
-    fun outboundIssue(text: String): String? {
+    fun outboundSecretReason(text: String): String? {
         outboundSecretPatterns.firstOrNull { it.containsMatchIn(text) }?.let { pattern ->
             val label = if (pattern.pattern.contains("PRIVATE KEY")) {
                 "clave privada"
             } else {
                 "credencial, token o contraseña"
             }
-            return "detecté una posible $label en el texto"
+            return "detecté una posible $label"
         }
+        return null
+    }
+
+    /**
+     * Filtro de salida para mensajes hacia otros MUR: nunca se envían
+     * credenciales, tokens ni cuentas personales. Devuelve el motivo del
+     * rechazo o null si el texto es apto.
+     */
+    fun outboundIssue(text: String): String? {
+        outboundSecretReason(text)?.let { return "$it en el texto" }
         if (emailPattern.containsMatchIn(text)) {
             return "detecté una dirección de correo o cuenta personal"
         }

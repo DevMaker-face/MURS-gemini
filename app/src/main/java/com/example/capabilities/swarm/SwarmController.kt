@@ -37,4 +37,7 @@ interface SwarmController {
     fun describeDialogues(): String
     fun exportInviteCard(): String = ""
     fun importInviteCard(raw: String): String = "Importación remota no disponible."
+    suspend fun sendWorkspaceFile(peerId: String, relativePath: String, note: String = ""): String =
+        "Envío de archivos no disponible."
+    fun listShareableFiles(): List<com.example.capabilities.pc.PcFileEntry> = emptyList()
 }

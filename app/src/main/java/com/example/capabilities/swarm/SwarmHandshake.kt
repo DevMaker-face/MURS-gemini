@@ -260,8 +260,9 @@ class SwarmSession internal constructor(
         ttlMs: Long = SWARM_DEFAULT_TTL_MS,
     ): SwarmEnvelope {
         if (type !in ALLOWED_TYPES) throw SwarmProtocolException("Tipo de mensaje no permitido")
-        if (payload.length > SWARM_MAX_TEXT_CHARS) {
-            throw SwarmProtocolException("Mensaje demasiado largo (${payload.length} > $SWARM_MAX_TEXT_CHARS)")
+        val maxChars = maxPayloadChars(type)
+        if (payload.length > maxChars) {
+            throw SwarmProtocolException("Mensaje demasiado largo (${payload.length} > $maxChars)")
         }
         if (ttlMs !in MIN_TTL_MS..SWARM_MAX_TTL_MS) throw SwarmProtocolException("TTL fuera de rango")
         sendSeq += 1
@@ -325,9 +326,10 @@ class SwarmSession internal constructor(
         } catch (e: Exception) {
             throw SwarmProtocolException("Autenticación del mensaje fallida")
         }
-        if (plain.size > SWARM_MAX_TEXT_CHARS * 4) throw SwarmProtocolException("Contenido demasiado grande")
+        val maxChars = maxPayloadChars(envelope.type)
+        if (plain.size > maxChars * 4) throw SwarmProtocolException("Contenido demasiado grande")
         val text = String(plain, Charsets.UTF_8)
-        if (text.length > SWARM_MAX_TEXT_CHARS) throw SwarmProtocolException("Contenido demasiado largo")
+        if (text.length > maxChars) throw SwarmProtocolException("Contenido demasiado largo")
         lastRecvSeq = envelope.seq
         seenIds.addLast(envelope.msgId)
         while (seenIds.size > MAX_SEEN_IDS) seenIds.removeFirst()
@@ -350,8 +352,11 @@ class SwarmSession internal constructor(
     ): ByteArray = "mur-swarm-v1|$sessionId|$seq|$msgId|$type|$sentAt|$expiresAt|$nonceB64"
         .toByteArray(Charsets.UTF_8)
 
+    private fun maxPayloadChars(type: String): Int =
+        if (type == "file_chunk") SWARM_MAX_FILE_FRAME_CHARS else SWARM_MAX_TEXT_CHARS
+
     companion object {
-        val ALLOWED_TYPES = setOf("chat", "ping", "pong", "channel_message", "channel_event")
+        val ALLOWED_TYPES = setOf("chat", "ping", "pong", "channel_message", "channel_event", "file_chunk")
         const val MIN_TTL_MS = 1_000L
         const val MAX_CLOCK_SKEW_MS = 5 * 60_000L
         private const val MAX_SEQ_JUMP = 1_000_000L

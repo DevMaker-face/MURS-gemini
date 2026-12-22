@@ -322,11 +322,65 @@ class OpenAiCompatibleClient(
             put("temperature", temperature)
             put("max_tokens", maxTokens)
         }
-        val resp = withTimeout(timeoutMs) {
-            executePost("$normalized/chat/completions", cleanKey, payload.toString())
+        val resp = try {
+            withTimeout(timeoutMs) {
+                executePost("$normalized/chat/completions", cleanKey, payload.toString())
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw IOException("El proveedor tardó más de ${timeoutMs / 1000}s al analizar la imagen.")
         }
         if (resp.code !in 200..299) {
             throw IOException(formatHttpError(resp.code, resp.body, "analizar imagen"))
+        }
+        val root = JSONObject(resp.body)
+        val content = root.optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content", "")
+            .orEmpty()
+        DirectorParser.stripReasoningTags(content).trim()
+    }
+
+    suspend fun generateSimpleText(
+        baseUrl: String,
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        prompt: String,
+        temperature: Double = 0.2,
+        maxTokens: Int = 1536,
+        timeoutMs: Long = 25_000L,
+    ): String = withContext(Dispatchers.IO) {
+        val normalized = normalizeBaseUrl(baseUrl)
+        val cleanModel = modelId.trim()
+        val cleanKey = normalizeApiKey(apiKey)
+        if (normalized.isBlank() || cleanModel.isBlank()) {
+            throw IllegalArgumentException("Falta URL base o modelo externo.")
+        }
+        if (cleanKey.isBlank() && !isLocalBaseUrl(normalized)) {
+            throw IllegalArgumentException("Falta una API Key válida para este proveedor externo.")
+        }
+        val messagesArr = JSONArray().apply {
+            if (systemPrompt.isNotBlank()) {
+                put(JSONObject().put("role", "system").put("content", systemPrompt))
+            }
+            put(JSONObject().put("role", "user").put("content", prompt))
+        }
+        val payload = JSONObject().apply {
+            put("model", cleanModel)
+            put("messages", messagesArr)
+            put("temperature", temperature)
+            put("max_tokens", maxTokens)
+        }
+        val resp = try {
+            withTimeout(timeoutMs) {
+                executePost("$normalized/chat/completions", cleanKey, payload.toString())
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw IOException("El proveedor tardó más de ${timeoutMs / 1000}s al responder.")
+        }
+        if (resp.code !in 200..299) {
+            throw IOException(formatHttpError(resp.code, resp.body, "generar respuesta"))
         }
         val root = JSONObject(resp.body)
         val content = root.optJSONArray("choices")

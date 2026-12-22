@@ -171,6 +171,34 @@ class AgentMailbox(
         persist()
     }
 
+    fun pruneProcessed(maxKept: Int, maxProcessedAgeMs: Long): Int {
+        val now = clockMs()
+        var removed = 0
+        _messages.update { current ->
+            val active = current.filter {
+                it.status == AgentMessageStatus.PENDING || it.status == AgentMessageStatus.DELIVERED
+            }
+            val done = current.filter {
+                it.status == AgentMessageStatus.PROCESSED || it.status == AgentMessageStatus.DEAD_LETTER
+            }
+            val freshDone = done.filter { msg ->
+                if (maxProcessedAgeMs == 0L) false
+                else {
+                    val ts = msg.processedAtMs ?: msg.createdAtMs
+                    (now - ts) < maxProcessedAgeMs
+                }
+            }
+            val roomForDone = (maxKept - active.size).coerceAtLeast(0)
+            val keptDone = freshDone.takeLast(roomForDone)
+            val keptIds = (active + keptDone).mapTo(HashSet()) { it.id }
+            val result = current.filter { it.id in keptIds }
+            removed = current.size - result.size
+            result
+        }
+        if (removed > 0) persist()
+        return removed
+    }
+
     private fun updateStatus(messageId: String, status: AgentMessageStatus): AgentMessage? {
         val now = clockMs()
         var updated: AgentMessage? = null

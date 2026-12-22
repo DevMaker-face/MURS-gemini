@@ -143,12 +143,17 @@ class MurTools(
     var orchestrator: MurAgentOrchestrator? = null
     var contextAwarenessHub: com.example.capabilities.context.ContextAwarenessHub? = null
     var sleepManager: com.example.capabilities.background.SleepRoutineManager? = null
+    /** Origen del turno en ejecución; evita que mensajes de otros MUR o sub-agentes contaminen `user_learn`. */
+    @Volatile
+    var activeTurnOrigin: com.example.capabilities.agent.TurnOrigin = com.example.capabilities.agent.TurnOrigin.USER
     var cameraAwarenessManager: com.example.capabilities.vision.CameraAwarenessManager? = null
     var onTriggerSleep: (suspend () -> String)? = null
     var onVisionLook: (suspend (lens: String, focus: String) -> String)? = null
     var onScreenLook: (suspend (question: String, includeElements: Boolean) -> String)? = null
     var onCircleBoardAction: (suspend (action: String, kind: String, title: String, details: String) -> String)? = null
     var onCheckGithubUpdate: (suspend () -> String)? = null
+    var storageEngine: com.example.capabilities.memory.StorageCompactionEngine? = null
+    var onStorageCompacted: ((com.example.capabilities.memory.CompactionResult) -> Unit)? = null
 
     /** Enjambre MUR-MUR (Fase 1): lo instala el ViewModel; ausente en modo headless puro. */
     var swarmHub: com.example.capabilities.swarm.SwarmController? = null
@@ -262,6 +267,8 @@ class MurTools(
         "swarm_block",
         "circle_board",
         "github_update_check",
+        "storage_status",
+        "storage_compact",
         "model_health",
         "presentation_mode",
         "pc_install",
@@ -970,15 +977,15 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve (aprobar tras verificar que el SAS coincide), revoke, forget, rename, ping, send (enviar mensaje cifrado a un par aprobado), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card / import_card (tarjeta remota mur-card://v1/…) o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales, cuentas ni datos sensibles.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve (aprobar tras verificar que el SAS coincide), revoke, forget, rename, ping, send (enviar mensaje cifrado a un par aprobado), list_files (listar archivos compartibles dentro de workspace/), send_file (enviar un archivo colaborativo de workspace/ a un par aprobado, máx. 1 MB, nunca fuera del PC del MUR), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card / import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales, cuentas ni secretos.",
             parameters = mapOf(
                 "action" to Schema.enumeration(
-                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
+                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
                     description = "Acción a realizar.",
                 ),
-                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR (para approve/send/dialogue/channel_invite; vacío para rename propio, export_card o list)."),
-                "name" to Schema.string(description = "Nombre/alias (para rename o channel_create) o channelId del canal (para channel_invite, channel_join, channel_leave, channel_remove, channel_send)."),
-                "message" to Schema.string(description = "Texto para action=send, channel_send o tarjeta mur-card://v1/... para import_card (máx. 4000 caracteres)."),
+                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR (para approve/send/send_file/dialogue/channel_invite; vacío para rename propio, list, list_files o export_card)."),
+                "name" to Schema.string(description = "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file) o channelId del canal (channel_invite/join/leave/remove/send)."),
+                "message" to Schema.string(description = "Texto para send/channel_send, nota opcional para send_file o tarjeta mur-card://v1/... para import_card."),
             ),
             optionalParameters = listOf("peer_id", "name", "message"),
         ),
@@ -1022,6 +1029,23 @@ class MurTools(
             description = "Comprueba en GitHub Releases si existe una nueva versión de MUR publicada frente a la versión instalada actualmente.",
             parameters = emptyMap(),
             optionalParameters = emptyList(),
+        ),
+        FunctionDeclaration(
+            name = "storage_status",
+            description = "Audita cuánto espacio ocupan los datos de MUR (caché, PC, tareas, programas, memoria, skills, enjambre y avatares protegidos), el espacio libre/asignable del móvil y cuánto se puede compactar.",
+            parameters = emptyMap(),
+            optionalParameters = emptyList(),
+        ),
+        FunctionDeclaration(
+            name = "storage_compact",
+            description = "Compacta y resume datos de MUR para liberar almacenamiento sin borrar SOUL.md, USER.md, reglas, avatares ni tareas abiertas.",
+            parameters = mapOf(
+                "mode" to Schema.enumeration(
+                    values = listOf("safe", "summarize", "aggressive"),
+                    description = "Nivel de compactación (summarize por defecto).",
+                ),
+            ),
+            optionalParameters = listOf("mode"),
         ),
         FunctionDeclaration(
             name = "model_health",
@@ -1312,6 +1336,8 @@ class MurTools(
                 else -> "Reviso el Tablón público del círculo de MURs."
             }
             "github_update_check" -> "Compruebo en GitHub si hay una nueva versión de MUR."
+            "storage_status" -> "Reviso cuánto almacenamiento ocupo y cuánto espacio libre hay."
+            "storage_compact" -> "Compacto y resumo datos antiguos para liberar espacio."
             "swarm_peer_action" -> when (s("action")) {
                 "approve" -> "Apruebo a un MUR cercano en mi Enjambre."
                 "revoke" -> "Reviso la confianza de un MUR cercano."
@@ -1319,6 +1345,8 @@ class MurTools(
                 "rename" -> "Cambio un nombre del Enjambre."
                 "ping" -> "Pruebo la conexión cifrada con un MUR cercano."
                 "send" -> "Envío un mensaje cifrado a un MUR cercano."
+                "list_files" -> "Reviso los archivos compartibles dentro de mi PC (workspace/)."
+                "send_file" -> "Envío un archivo colaborativo de mi PC (workspace/) cifrado a un MUR aprobado."
                 "start_dialogue" -> "Inicio una conversación autónoma con un MUR cercano."
                 "pause_dialogue" -> "Pongo en pausa la conversación con un MUR cercano."
                 "resume_dialogue" -> "Reanudo la conversación con un MUR cercano."
@@ -1576,6 +1604,9 @@ class MurTools(
                 reason = str("reason"),
             )
             "user_learn" -> {
+                if (activeTurnOrigin != com.example.capabilities.agent.TurnOrigin.USER) {
+                    return "Bloqueado: no se puede guardar aprendizaje del usuario (user_learn) durante un turno de otro MUR o sub-agente. Solo aprende del dueño real del dispositivo."
+                }
                 val cat = LearningCategory.fromId(str("category"))
                 val subject = str("subject")
                 val detail = str("detail")
@@ -1933,6 +1964,38 @@ class MurTools(
             "github_update_check" -> {
                 val cb = onCheckGithubUpdate
                 if (cb != null) cb() else "La comprobación de actualizaciones de GitHub no está disponible en este modo."
+            }
+            "storage_status" -> {
+                val engine = storageEngine ?: com.example.capabilities.memory.StorageCompactionEngine(
+                    filesDir = context.filesDir,
+                    cacheDir = context.cacheDir,
+                    store = store,
+                    context = context,
+                )
+                withContext(Dispatchers.IO) {
+                    engine.inspect(
+                        mailbox = orchestrator?.mailbox,
+                        sessions = orchestrator?.sessions?.value.orEmpty(),
+                    ).formatDetailedText()
+                }
+            }
+            "storage_compact" -> {
+                val mode = com.example.capabilities.memory.CompactionMode.fromId(str("mode"))
+                val engine = storageEngine ?: com.example.capabilities.memory.StorageCompactionEngine(
+                    filesDir = context.filesDir,
+                    cacheDir = context.cacheDir,
+                    store = store,
+                    context = context,
+                )
+                val res = withContext(Dispatchers.IO) {
+                    engine.compact(
+                        mode = mode,
+                        mailbox = orchestrator?.mailbox,
+                        pruneSessionsCallback = orchestrator?.let { orch -> { keep -> orch.pruneFinishedSessions(keep) } },
+                    )
+                }
+                onStorageCompacted?.invoke(res)
+                res.summaryText
             }
             "model_health" -> runModelHealthReport(bool("force_sync") ?: true)
 
@@ -2583,6 +2646,24 @@ class MurTools(
         val files = withContext(Dispatchers.IO) { pc.workspace.listFiles() }
         parts += "- Tu PC: ${files.count { !it.isDirectory }} archivos en el disco; .js y .sh corren aquí; .py y Linux real van por máquina SSH."
 
+        val storageDigest = runCatching {
+            val engine = storageEngine ?: com.example.capabilities.memory.StorageCompactionEngine(
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                store = store,
+                context = context,
+            )
+            withContext(Dispatchers.IO) {
+                engine.inspect(
+                    mailbox = orchestrator?.mailbox,
+                    sessions = orchestrator?.sessions?.value.orEmpty(),
+                ).formatForPrompt()
+            }
+        }.getOrNull().orEmpty()
+        if (storageDigest.isNotBlank()) {
+            parts += storageDigest
+        }
+
         val subAgentsSummary = orchestrator?.activeSummaryForPrompt().orEmpty()
         if (subAgentsSummary.isNotBlank()) {
             parts += subAgentsSummary
@@ -3215,6 +3296,12 @@ class MurTools(
                     "github" in lower || "update" in lower
                 ) {
                     add("github_update_check")
+                }
+                if ("espacio" in lower || "almacenamiento" in lower || "disco" in lower ||
+                    "memoria llena" in lower || "compact" in lower || "limpi" in lower ||
+                    "resum" in lower || "optimiz" in lower || "peso" in lower || "storage" in lower
+                ) {
+                    addAll(listOf("storage_status", "storage_compact"))
                 }
             }
         }

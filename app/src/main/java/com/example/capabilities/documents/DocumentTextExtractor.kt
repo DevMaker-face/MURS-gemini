@@ -7,7 +7,11 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -40,17 +44,41 @@ sealed class ExtractedDocumentPayload {
 object DocumentTextExtractor {
 
     const val MAX_RAW_BYTES = 18 * 1024 * 1024 // 18 MB
-    const val MAX_INLINE_PDF_BYTES = 10 * 1024 * 1024 // 10 MB
+    const val MAX_INLINE_PDF_BYTES = 2_500_000 // 2.5 MB; PDFs mayores se renderizan como páginas JPEG compactas
     const val MAX_ZIP_ENTRY_BYTES = 6 * 1024 * 1024 // 6 MB zip-bomb guard per XML entry
     const val MAX_EXTRACTED_CHARS = 28_000
     private const val MAX_IMAGE_DIM_PX = 1280
     private const val MAX_PDF_RENDER_PAGES = 3
+    private const val EXTRACTION_TIMEOUT_MS = 15_000L
 
     suspend fun extractApprovedDocument(
         context: Context,
         doc: PendingSharedDocument,
     ): Result<ExtractedDocumentPayload> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
+            val payload = withTimeout(EXTRACTION_TIMEOUT_MS) {
+                extractApprovedDocumentInternal(context, doc)
+            }
+            Result.success(payload)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("El archivo tardó demasiado en leerse. Verifica que esté descargado y no bloqueado."),
+            )
+        } catch (_: OutOfMemoryError) {
+            Result.failure(
+                IllegalStateException("El archivo es demasiado pesado para procesarlo en memoria."),
+            )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private suspend fun extractApprovedDocumentInternal(
+        context: Context,
+        doc: PendingSharedDocument,
+    ): ExtractedDocumentPayload {
             val uri = Uri.parse(doc.uriString)
             if (!SharedDocumentInbox.isSafeExternalUri(context, uri)) {
                 throw SecurityException("Origen de archivo no permitido por seguridad.")
@@ -58,7 +86,7 @@ object DocumentTextExtractor {
             val lowerName = doc.displayName.lowercase()
             val lowerMime = doc.mimeType.lowercase()
 
-            when {
+            return when {
                 lowerMime.startsWith("image/") -> {
                     val bytes = readBoundedBytes(context, uri, MAX_RAW_BYTES)
                     val jpeg = downscaleImageToJpeg(bytes)
@@ -113,7 +141,7 @@ object DocumentTextExtractor {
                 else -> {
                     val bytes = readBoundedBytes(context, uri, 2 * 1024 * 1024)
                     if (looksLikePdf(bytes)) {
-                        return@runCatching ExtractedDocumentPayload.BinaryInline(
+                        return@extractApprovedDocumentInternal ExtractedDocumentPayload.BinaryInline(
                             mimeType = "application/pdf",
                             bytes = bytes,
                             pageCount = countPdfPages(context, uri).coerceAtLeast(1),
@@ -133,7 +161,6 @@ object DocumentTextExtractor {
                     truncateText(cleaned)
                 }
             }
-        }
     }
 
     internal fun extractDocxText(zipBytes: ByteArray): String {
@@ -307,14 +334,16 @@ object DocumentTextExtractor {
         return out.toString(Charsets.UTF_8.name())
     }
 
-    private fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArray {
+    private suspend fun readBoundedBytes(context: Context, uri: Uri, maxBytes: Int): ByteArray {
         val stream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Android no otorgó permiso temporal para leer este archivo.")
+        val coroutineCtx = currentCoroutineContext()
         return stream.use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16_384)
             var total = 0
             while (true) {
+                coroutineCtx.ensureActive()
                 val read = input.read(buf)
                 if (read <= 0) break
                 total += read
@@ -353,19 +382,21 @@ object DocumentTextExtractor {
         } ?: 0
     }.getOrDefault(0)
 
-    private fun renderPdfPagesToJpeg(
+    private suspend fun renderPdfPagesToJpeg(
         context: Context,
         uri: Uri,
         maxPages: Int,
     ): Pair<List<ByteArray>, Int> {
         val pfd: ParcelFileDescriptor = context.contentResolver.openFileDescriptor(uri, "r")
             ?: return emptyList<ByteArray>() to 0
+        val coroutineCtx = currentCoroutineContext()
         return pfd.use {
             PdfRenderer(it).use { renderer ->
                 val total = renderer.pageCount
                 val pages = mutableListOf<ByteArray>()
                 val count = total.coerceAtMost(maxPages)
                 for (i in 0 until count) {
+                    coroutineCtx.ensureActive()
                     renderer.openPage(i).use { page ->
                         val scale = (MAX_IMAGE_DIM_PX.toFloat() / maxOf(page.width, page.height).coerceAtLeast(1))
                             .coerceAtMost(2f)

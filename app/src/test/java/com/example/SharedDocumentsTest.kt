@@ -194,6 +194,35 @@ class SharedDocumentsTest {
         assertTrue(suggestions.any { it.kind == NotificationActionKind.SHARE_DOCUMENT })
     }
 
+    @Test
+    fun `parses analyzer JSON even when surrounded by extra explanation text`() {
+        val raw = """
+            Aquí tienes el análisis:
+            {
+              "summary": "Contrato de arriendo estándar.",
+              "key_points": ["Duración de 12 meses"],
+              "dates_and_numbers": [],
+              "suggested_next_step": ""
+            }
+            Espero que te sirva.
+        """.trimIndent()
+        val record = DocumentAnalyzer.parseRecord(makeDoc(name = "contrato.pdf"), raw)
+        assertEquals("Contrato de arriendo estándar.", record.summary)
+        assertEquals(listOf("Duración de 12 meses"), record.keyPoints)
+        assertTrue(record.datesAndNumbers.isEmpty())
+        assertEquals("", record.suggestedNextStep)
+    }
+
+    @Test
+    fun `keeps inline PDF size bounded and fails cleanly when no AI provider is configured on JVM`() = kotlinx.coroutines.test.runTest {
+        assertTrue(DocumentTextExtractor.MAX_INLINE_PDF_BYTES <= 2_500_000)
+        val result = DocumentAnalyzer.analyze(
+            doc = makeDoc(name = "nota.txt", mime = "text/plain"),
+            payload = com.example.capabilities.documents.ExtractedDocumentPayload.Text("Contenido de prueba"),
+        )
+        assertTrue(result.isFailure)
+    }
+
     private fun buildZip(vararg entries: Pair<String, String>): ByteArray {
         val out = ByteArrayOutputStream()
         ZipOutputStream(out).use { zip ->

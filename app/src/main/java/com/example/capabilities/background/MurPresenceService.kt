@@ -212,6 +212,12 @@ class MurPresenceService : Service() {
                 val sleepManager = SleepRoutineManager(java.io.File(filesDir, "data"))
                 val contextHub = com.example.capabilities.context.ContextAwarenessHub(this@MurPresenceService)
                 val mailbox = com.example.capabilities.agent.AgentMailbox(java.io.File(filesDir, "data"))
+                val storageEngine = com.example.capabilities.memory.StorageCompactionEngine(
+                    filesDir = filesDir,
+                    cacheDir = cacheDir,
+                    store = localStore,
+                    context = this@MurPresenceService,
+                )
                 while (isActive) {
                     delay(MAINTENANCE_INTERVAL_MS)
                     runCatching { RoutineEngine.get(this@MurPresenceService).runDueNow() }
@@ -223,6 +229,12 @@ class MurPresenceService : Service() {
                             quietStartRaw = cfg.quietHoursStart,
                             quietEndRaw = cfg.quietHoursEnd,
                             mailbox = mailbox,
+                            storageCompactor = {
+                                storageEngine.compact(
+                                    mode = com.example.capabilities.memory.CompactionMode.COMPACT_SUMMARIZE,
+                                    mailbox = mailbox,
+                                )
+                            },
                         )
                     }
                     updateOngoingNotification()

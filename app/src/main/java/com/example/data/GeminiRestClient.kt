@@ -637,6 +637,71 @@ class GeminiRestClient(
         extractPlainText(resp.body)
     }
 
+    suspend fun analyzeDocumentParts(
+        apiKey: String,
+        modelId: String,
+        systemPrompt: String,
+        promptText: String,
+        inlineParts: List<Pair<String, ByteArray>> = emptyList(),
+        responseMimeType: String = "application/json",
+        maxOutputTokens: Int = 2048,
+        temperature: Double = 0.2,
+        timeoutMs: Long = 28_000L,
+    ): String = withContext(Dispatchers.IO) {
+        val key = normalizeApiKey(apiKey)
+        if (key.isBlank()) {
+            throw IllegalArgumentException("Falta API Key de Gemini para analizar el documento.")
+        }
+        val model = cleanModelId(modelId).ifBlank { DEFAULT_CHAT_MODEL }
+        val partsArr = JSONArray().put(JSONObject().put("text", promptText))
+        for ((mime, bytes) in inlineParts) {
+            currentCoroutineContext().ensureActive()
+            val encoded = Base64.getEncoder().encodeToString(bytes)
+            partsArr.put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", mime)
+                        .put("data", encoded),
+                ),
+            )
+        }
+        val genConfig = JSONObject()
+            .put("temperature", temperature)
+            .put("maxOutputTokens", maxOutputTokens)
+        if (responseMimeType.isNotBlank()) {
+            genConfig.put("responseMimeType", responseMimeType)
+        }
+        val payload = JSONObject().apply {
+            if (systemPrompt.isNotBlank()) {
+                put(
+                    "systemInstruction",
+                    JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))),
+                )
+            }
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", partsArr),
+                ),
+            )
+            put("generationConfig", genConfig)
+        }
+        val resp = try {
+            withTimeout(timeoutMs) {
+                executePost("$GEMINI_API_BASE/models/$model:generateContent", key, payload.toString())
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw IOException("Gemini tardó más de ${timeoutMs / 1000}s al analizar el documento.")
+        }
+        if (resp.code !in 200..299) {
+            throw IOException(formatHttpError(resp.code, resp.body, "analizar documento"))
+        }
+        extractPlainText(resp.body)
+    }
+
     suspend fun transcribeAudio(
         apiKey: String,
         wavBytes: ByteArray,

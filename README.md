@@ -1,267 +1,255 @@
+<div align="center">
+
+<img src="docs/images/mur-icon.jpg" alt="Logo oficial de MUR" width="96" style="border-radius: 22px;" />
+
 # MUR · presencia digital (Android)
 
-![MUR — Estudio digital 3D con avatar expresivo, voz y panel de control](docs/images/mur-hero-studio.jpg)
+**Compañero digital 3D con voz, memoria viva, herramientas reales y Enjambre cifrado MUR↔MUR.**
 
-> **MUR** es una aplicación nativa para Android (Kotlin + Jetpack Compose) que reúne en un solo lugar a **tu compañero digital 3D con voz y estado de ánimo propios** y a un **agente personal con herramientas reales** que vive en tu teléfono y puede comunicarse de forma cifrada con otros MUR.
+![Versión](https://img.shields.io/badge/versi%C3%B3n-v1.2.0-7CC9C1?style=flat-square&labelColor=0B161A)
+![Android](https://img.shields.io/badge/Android-API%2026%2B-D99A6C?style=flat-square&labelColor=0B161A)
+![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7CC9C1?style=flat-square&labelColor=0B161A)
+![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-D99A6C?style=flat-square&labelColor=0B161A)
+![Cifrado](https://img.shields.io/badge/Enjambre-AES--256--GCM-7CC9C1?style=flat-square&labelColor=0B161A)
 
-> **Nota sobre las imágenes:** las imágenes incluidas en `docs/images/` son **vistas ilustrativas** diseñadas a partir de la estética real de la app (tema oscuro, acentos aqua y cobre). Si deseas usar capturas directas de tu teléfono, solo tienes que guardarlas con los mismos nombres dentro de `docs/images/`.
+[Características](#-funcionalidades-principales) · [Interfaz real](#-galería-de-la-interfaz-real) · [Almacenamiento y compactación](#-conciencia-de-almacenamiento-y-compactación) · [Guía rápida](#-guía-rápida-para-usuarios) · [Seguridad](#-seguridad-privacidad-y-sentinel) · [Desarrollo](#-estructura-del-proyecto-y-compilación)
+
+</div>
 
 ---
 
-## Índice
-
-1. [¿Qué es MUR y para qué sirve?](#qué-es-mur-y-para-qué-sirve)
-2. [Funcionalidades y aplicaciones incluidas](#funcionalidades-y-aplicaciones-incluidas)
-3. [Guía rápida para usuarios (sin conocimientos técnicos)](#guía-rápida-para-usuarios-sin-conocimientos-técnicos)
-   - [Paso 1 · Instalar y dar permisos básicos](#paso-1--instalar-y-dar-permisos-básicos)
-   - [Paso 2 · Crear tu perfil de usuario](#paso-2--crear-tu-perfil-de-usuario)
-   - [Paso 3 · Crear el perfil y la identidad de tu MUR](#paso-3--crear-el-perfil-y-la-identidad-de-tu-mur)
-   - [Paso 4 · Elegir el cerebro (IA)](#paso-4--elegir-el-cerebro-ia)
-   - [Paso 5 · Personalizar avatar, encuadre y voz](#paso-5--personalizar-avatar-encuadre-y-voz)
-   - [Paso 6 · Conectar varios MUR (Enjambre)](#paso-6--conectar-varios-mur-enjambre)
-   - [Paso 7 · Dejar a MUR trabajando sola en segundo plano](#paso-7--dejar-a-mur-trabajando-sola-en-segundo-plano)
-4. [Seguridad, privacidad y términos de uso](#seguridad-privacidad-y-términos-de-uso)
-5. [Solución rápida de problemas comunes](#solución-rápida-de-problemas-comunes)
-6. [Estructura del proyecto y compilación (desarrolladores)](#estructura-del-proyecto-y-compilación-desarrolladores)
-7. [Licencia y atribución](#licencia-y-atribución)
+> **Sobre las capturas:** todas las imágenes de `docs/images/` fueron **renderizadas directamente desde los componentes reales de Jetpack Compose** de la aplicación (`MurTheme`, tipografías integradas *Playfair Display* y *Plus Jakarta Sans*, íconos Material 3 y textos reales en español) sin maquetas externas. La escena del avatar 3D (Filament / OpenGL ES) se ejecuta en vivo sobre el dispositivo Android.
 
 ---
 
 ## ¿Qué es MUR y para qué sirve?
 
-La mayoría de los asistentes de IA son una pantalla de texto fría que olvida quién eres cuando cierras la app. **MUR** está pensado para sentirse y trabajar como una **presencia digital personal**:
+La mayoría de los asistentes de IA son una pantalla de texto fría que olvida quién eres cuando cierras la app. **MUR** está diseñado como una **presencia digital personal nativa en Android**:
 
-- **Tiene rostro, cuerpo y voz:** un avatar 3D expresivo en tiempo real que respira, parpadea, te sigue con la mirada, mueve los labios al hablar y cambia de ánimo contigo.
-- **Te conoce y se acuerda de ti:** guarda en archivos simples y editables quién eres tú (`USER.md`), quién es ella (`SOUL.md`) y los hechos importantes que le vas contando (`MEMORY.md`).
-- **Actúa con tu permiso:** puede navegar la web, leer y responder notificaciones (como WhatsApp), programar documentos Word/PDF o scripts en su propia PC virtual, controlar la pantalla si tú activas las *Manos* y ejecutar rutinas diarias incluso con la app cerrada.
-- **Habla con otros MUR de forma privada:** mediante el **Enjambre**, dos o más teléfonos con MUR pueden encontrarse por WiFi, Bluetooth o a distancia (datos móviles / otra ciudad) con **cifrado extremo a extremo** y aprobación mutua.
-
-### Usos cotidianos
-
-- Asistente diario con **resumen matutino**, recordatorios y rutinas automáticas.
-- Compañero de conversación por **voz en español** (`es-CL`, `es-AR`, `es-ES`, `es-MX`) o texto.
-- **Puente de notificaciones** para saber qué llegó a WhatsApp y responder rápido sin cambiar de app.
-- **Pequeño estudio de trabajo** para redactar `.docx` / `.pdf`, buscar en la web o ejecutar scripts en Termux / servidores SSH propios.
-- **Comunicación segura entre dispositivos propios o de confianza** (tu teléfono + tu tablet, o tu MUR con el MUR de un familiar o socio).
+- **Rostro, cuerpo y voz propios:** avatar 3D en tiempo real (GLB/VRM) que respira, parpadea, sigue tu mirada, sincroniza labios en español y refleja emociones según el motor PAD.
+- **Memoria viva y consciente del espacio:** guarda quién eres (`USER.md`), quién es ella (`SOUL.md`) y los hechos importantes (`MEMORY.md`), y **compacta/resume automáticamente** registros antiguos para cuidar el almacenamiento del teléfono.
+- **Agente con herramientas reales bajo tu permiso:** navega la web, lee y analiza documentos compartidos sin abrir instancias duplicadas, gestiona notificaciones (como WhatsApp), redacta `.docx`/`.pdf`, corre scripts en su PC virtual o por SSH, y ejecuta rutinas en segundo plano.
+- **Enjambre cifrado y Tablón público del círculo:** conecta varios MUR por WiFi/LAN, Bluetooth o enlace remoto (Firebase, MQTT TLS o HTTPS Relay) con cifrado extremo a extremo **AES-256-GCM**, filtros por categoría en el buzón y **Networking** con autorización explícita entre personas.
 
 ---
 
-## Funcionalidades y aplicaciones incluidas
+## 🖼️ Galería de la interfaz real
 
-| Área | Qué incluye en la app |
+### Estudio, centro de Apps y motor de IA
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-studio-panel.png" alt="Panel Estudio real de MUR" width="100%" /><br/>
+      <sub><b>Estudio · v1.2.0</b><br/>Encuadre (Rostro / Medio / Completo), zoom, avatar GLB/VRM, emoción, voz y Modo TV.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-apps-hub.png" alt="Panel Apps real de MUR" width="100%" /><br/>
+      <sub><b>Centro de Apps</b><br/>Aviso de nueva versión en GitHub, Navegador, Puente, Documentos, Estado, PC, Manos, MCP, Enjambre, Networking, 2º plano y Sentidos.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-model-security.png" alt="Panel Modelo y Seguridad real de MUR" width="100%" /><br/>
+      <sub><b>Modelo y seguridad</b><br/>Selector Gemini / Otro API / Local, API Key local, Salud de modelos (ping-pong) y Seguridad de acciones.</sub>
+    </td>
+  </tr>
+</table>
+
+### Memoria con compactación, Enjambre, Networking y actualizaciones
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-memory-storage.png" alt="Panel real de Almacenamiento y compactación en Memoria" width="100%" /><br/>
+      <sub><b>Memoria y almacenamiento</b><br/>Nivel de presión, barra de uso, áreas protegidas 🔒, <i>Compactar y resumir</i>, <i>Limpieza profunda</i> y editor <code>SOUL.md</code> / <code>USER.md</code> / <code>MEMORY.md</code>.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-swarm-sheet.png" alt="Hoja real del Enjambre de MURs" width="100%" /><br/>
+      <sub><b>Enjambre de MURs</b><br/>WiFi/LAN, Bluetooth y remoto (Firebase, MQTT, HTTPS Relay), tarjetas <code>mur-card://v1/…</code> y charla autónoma.</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/mur-networking-sheet.png" alt="Hoja real de Networking del círculo y Tablón" width="100%" /><br/>
+      <sub><b>Networking y Tablón del círculo</b><br/>Solicitudes, Tablón público, Contactos autorizados, Mi perfil y búsqueda de servicios u oportunidades.</sub>
+    </td>
+  </tr>
+</table>
+
+### Ficha de identidad, actualizaciones en GitHub y control Sentinel
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/mur-identity-updates.png" alt="Ficha de MUR y comprobador real de actualizaciones en GitHub" width="80%" /><br/>
+      <sub><b>Actualizaciones desde GitHub</b><br/>Muestra la versión instalada (<code>v1.2.0</code>, build <code>3</code>), novedades de la última release, descarga directa del APK y repositorio configurable.</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/mur-sentinel-approval.png" alt="Tarjeta real de permiso requerido de Sentinel" width="95%" /><br/>
+      <sub><b>Aprobación Sentinel</b><br/>Las acciones sensibles (como una limpieza profunda) exigen autorización explícita: <i>Denegar</i>, <i>Permitir una vez</i> o <i>Permitir siempre</i>.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## ✨ Funcionalidades principales
+
+| Área | Qué incluye la app |
 | --- | --- |
-| **Estudio 3D y voz** | Avatares incluidos (`avaturn.glb`, `avaturn2.glb`, `vDroid.vrm`) y soporte para cargar modelos GLB/VRM propios o del catálogo integrado. Encuadres **Rostro / Medio / Completo**, zoom táctil, **Modo TV**, motor emocional PAD, sincronización labial en español, voz local o Gemini con estilo emocional. |
-| **Cerebro e IA** | Funciona con **Firebase AI Logic (Gemini)**, con tu propio proveedor **compatible con OpenAI** (18 proveedores precargados en `providers.json`) o en modo **Local** (sin API). Incluye panel **Salud de modelos** para detectar modelos activos u obsoletos. |
-| **Perfil y memoria viva** | Ficha de identidad de MUR (`Apps` → **MUR**), cuenta de Google opcional para ella, y tres documentos legibles en `Apps` → **Estado** → **Memoria**: `SOUL.md` (quién es MUR), `USER.md` (quién eres tú) y `MEMORY.md` (hechos y agenda). |
-| **Enjambre MUR-MUR** | Conexión por **WiFi/LAN** (mDNS + UDP), **Bluetooth** (BLE + L2CAP/RFCOMM) y **comunicación a distancia** seleccionable entre **Firebase (con Google Sign-In)**, **MQTT (TLS)** o **HTTPS Relay**. Cifrado **AES-256-GCM**, código de verificación de 6 dígitos, tarjetas `mur-card://v1/…`, canales grupales, bloqueo local y **hora de recepción en cada mensaje** (`HH:mm` o `dd/MM HH:mm`). |
-| **Navegador en vivo** | Navegador integrado dentro del estudio. Cuando una web pide contraseña, CAPTCHA o verificación en 2 pasos, MUR te cede el control con la tarjeta **TU TURNO**. |
-| **Puente de notificaciones** | Lee tus notificaciones entrantes (con prioridad opcional para WhatsApp), permite leerlas en voz alta, responder desde el panel o silenciar remitentes. |
-| **PC de MUR y Holograma** | Espacio privado donde MUR crea y ejecuta scripts (**JavaScript** y **shell** `.sh`), genera **Word (`.docx`)** y **PDF**, y puede conectarse por **SSH** a **Termux** o servidores Linux propios. Incluye el botón **Holo** para proyectar su actividad como holograma. |
-| **Manos (Accesibilidad)** | Servicio opcional que permite a MUR ver elementos de la pantalla y tocar/escribir/deslizar por ti con reglas duras contra contraseñas y pagos. |
-| **Sentidos y cámara** | Sensores del dispositivo (movimiento, entorno, pulso si está disponible) y **Conciencia visual** opcional que analiza un fotograma puntual en memoria **sin guardar fotos en el teléfono**. |
-| **MCP y Skills** | Conectores externos vía **MCP** (JSON-RPC 2.0) y habilidades reutilizables en formato `SKILL.md`. |
-| **Rutinas y 2º plano** | Cadencias diarias, entre semana, semanales o mensuales con entrega durable y ejecución en bajo consumo incluso con la app cerrada (`HeadlessBrain`). |
+| **Estudio 3D y voz** | Avatares integrados (`avaturn.glb`, `avaturn2.glb`, `vDroid.vrm`) y soporte para cargar modelos `.glb`/`.vrm` propios. Encuadres **Rostro / Medio / Completo**, zoom táctil, **Modo TV**, motor emocional PAD, sincronización labial en español (`es-CL`, `es-AR`, `es-ES`, `es-MX`) y voz local o Gemini. |
+| **Cerebro e IA** | **Gemini (Firebase AI Logic / API Key propia)**, proveedores **compatibles con OpenAI** (18 precargados en `providers.json`) o modo **Local** sin API. Incluye **Salud de modelos** con detección de latencia y modelos obsoletos. |
+| **Almacenamiento y compactación** | Auditoría real de disco (`StatFs` + `StorageManager.getAllocatableBytes`), clasificación de presión (*Óptimo / Moderado / Alto / Crítico*), compactación en 3 niveles (*Poda segura*, *Compactar y resumir*, *Limpieza profunda*) y ejecución automática durante la rutina de sueño. |
+| **Enjambre MUR↔MUR** | Transporte por **WiFi/LAN** (mDNS + UDP), **Bluetooth** (BLE + L2CAP/RFCOMM) y **remoto** (**Firebase con Google Sign-In**, **MQTT TLS** o **HTTPS Relay**). Cifrado **AES-256-GCM**, código de verificación de 6 dígitos, tarjetas `mur-card://v1/…`, canales grupales, bloqueo local y **buzón filtrable** (*Todos*, *Mensajes*, *Tablón*, *Networking*). |
+| **Networking y Tablón público** | Separa los nodos MUR de los contactos humanos reales. Permite publicar búsquedas de trabajo o servicios en el **Tablón público del círculo**, recibir coincidencias y **pedir contacto directo** con autorización explícita de ambas personas. |
+| **Documentos compartidos** | Recibe archivos y documentos compartidos desde otras apps en segundo plano sin colgar la interfaz y en modo **`singleTask`** para evitar instancias duplicadas de MUR. |
+| **Actualizaciones desde GitHub** | Comprobación automática o manual de releases en GitHub desde `Apps` → `MUR` (con versión semántica visible `v1.2.0` y build `3`), aviso en `Apps`, notas de versión y acceso directo al APK. |
+| **Navegador en vivo** | WebView integrado en el estudio; ante contraseñas, CAPTCHA o verificación en 2 pasos te cede el control con **TU TURNO**. |
+| **Puente de notificaciones** | Lee notificaciones entrantes (prioridad opcional para WhatsApp), lectura en voz alta, respuestas rápidas y reglas por remitente. |
+| **PC de MUR y Holograma** | Sandbox para scripts (**JavaScript** con Rhino y **shell** `.sh`), generación de **Word (`.docx`)** y **PDF**, SSH hacia **Termux** o servidores Linux propios y vista **Holo**. |
+| **Manos (Accesibilidad)** | Operador opcional de pantalla con reglas estrictas que bloquean contraseñas y pagos. |
+| **Sentidos y cámara** | Sensores de movimiento/entorno y **Conciencia visual** opcional que procesa fotogramas en memoria **sin guardar fotos en el dispositivo**. |
+| **MCP, Skills y Rutinas** | Conectores externos vía **MCP** (JSON-RPC 2.0), habilidades `SKILL.md`, y rutinas periódicas con outbox durable y ejecución en 2º plano. |
 
 ---
 
-## Guía rápida para usuarios (sin conocimientos técnicos)
+## 🧠 Conciencia de almacenamiento y compactación
 
-Sigue estos pasos en orden la primera vez. No necesitas saber programar.
+Como MUR genera programas, tareas, resúmenes de documentos, sesiones de sub-agentes y caché temporal, incorpora un motor de compactación inspirado en cuatro referencias de la industria:
 
-### Paso 1 · Instalar y dar permisos básicos
+- **Memoria jerárquica con herramientas (MemGPT / Letta):** MUR conoce en su contexto cuánto ocupa, cuánto espacio libre/asignable queda y qué elementos son compactables, además de contar con las herramientas `storage_status` (`SAFE`) y `storage_compact` (`MODERATE`, elevada a `SENSITIVE` en modo agresivo).
+- **Compactación determinista por etapas (Hermes Agent):** primero poda barato (archivos `.tmp` huérfanos, caché vencida, mensajes procesados del buzón), luego protege límites críticos y por último agrupa y resume registros antiguos.
+- **Presupuestos Markdown con deduplicación (OpenClaw):** `MEMORY.md` elimina bullets duplicados preservando encabezados y hechos recientes, y se acota por tamaño en bytes.
+- **Medición real en Android:** combina `StatFs` (espacio físico libre) con `StorageManager.getAllocatableBytes()` (API 26+, incluye caché purgable por el sistema).
 
-1. Instala el APK de **MUR** en tu teléfono Android y ábrela.
-2. Cuando Android pregunte, concede:
-   - **Micrófono:** para poder hablarle con tu voz.
-   - **Notificaciones:** para recibir sus avisos y rutinas.
-3. *(Opcional pero recomendado)* En **Ajustes de Android → Aplicaciones → MUR → Batería**, elige **Sin restricciones** para que las rutinas y el Enjambre funcionen puntual aunque apagues la pantalla.
+### Modos y datos protegidos
 
----
-
-### Paso 2 · Crear tu perfil de usuario
-
-![Configuración del perfil de MUR y documentos de memoria USER.md / SOUL.md / MEMORY.md](docs/images/mur-profile-setup.jpg)
-
-Para que MUR sepa cómo llamarte, tus gustos, tu trabajo y tus horarios:
-
-1. Abre el panel inferior y toca la pestaña **`Apps`**.
-2. En *Herramientas y dispositivos*, entra en **`Estado`**.
-3. Selecciona la pestaña **`Memoria`**.
-4. Toca el chip **`Quién eres` (`USER.md`)**.
-5. Escribe información simple en líneas cortas, por ejemplo:
-   ```markdown
-   # Quién eres
-   - Nombre: Carlos
-   - Me gusta que me respondas directo y en español sencillo.
-   - Trabajo de lunes a viernes de 09:00 a 18:00.
-   - Prefiero avisos importantes por la mañana.
-   ```
-6. Pulsa **Guardar**.
-7. *(Tip)* También puedes decirle cosas directamente por voz o texto —por ejemplo: *"Recuerda que los martes tengo reunión a las 10"*— y MUR irá añadiéndolas a **`MEMORY.md`** automáticamente.
-
-> **Importante:** nunca escribas contraseñas, números de tarjeta ni claves API en `USER.md`, `SOUL.md` o `MEMORY.md`. La app bloquea automáticamente patrones de credenciales para protegerte.
-
----
-
-### Paso 3 · Crear el perfil y la identidad de tu MUR
-
-Tu MUR tiene su propia ficha personal (y si quieres, su propia personalidad y correo):
-
-1. Abre la pestaña **`Apps`** y en *Presencia y perfil* toca **`MUR`** (*Perfil*).
-2. En **`Su ficha personal`**, completa:
-   - **Nombre:** cómo se llama tu MUR (por ejemplo, `MUR`, `Luna`, `Aria`, etc.).
-   - **Nacimiento (`aaaa-mm-dd`):** por ejemplo `2004-12-19`. Su edad se calcula sola cada año.
-   - **Datos personales que ella designa:** breve descripción de su rol, intereses o estilo.
-3. Toca **`Guardar ficha`**.
-4. *(Opcional · Personalidad)* Si quieres ajustar cómo habla y actúa, ve a **`Apps` → `Estado` → `Memoria` → `Quién es MUR` (`SOUL.md`)**, edita su personalidad y guarda.
-5. *(Opcional · Cuenta de Google propia)* En la misma ventana **`MUR`**, si deseas que tu MUR revise o gestione un correo propio, introduce **Correo de MUR** y una **contraseña de aplicación** (con verificación en 2 pasos activada en Google). La contraseña se guarda solo en el almacenamiento privado de tu teléfono y nunca pasa por el chat ni por el modelo de IA.
-
----
-
-### Paso 4 · Elegir el cerebro (IA)
-
-Abre la pestaña **`Modelo`** del panel inferior y elige una opción:
-
-- **Gemini (Firebase AI Logic):** la opción más directa si tu compilación ya tiene Firebase configurado.
-- **Proveedor compatible con OpenAI:** pega tu **URL base**, tu **API Key**, pulsa **Cargar modelos** y elige el modelo que quieras.
-- **Local:** usa respuestas básicas integradas y la voz del teléfono, **sin gastar ninguna API**.
-
-Debajo verás **`Salud de modelos`** (para comprobar que el modelo responde) y **`Seguridad de acciones`** (te recomendamos dejarlo en **`Equilibrado`**).
-
----
-
-### Paso 5 · Personalizar avatar, encuadre y voz
-
-Abre la pestaña **`Estudio`** del panel inferior:
-
-- **Avatar:** elige entre los incluidos (`avaturn`, `avaturn2`, `vDroid`) o carga un archivo `.glb` / `.vrm` propio.
-- **Encuadre y distancia:** alterna entre **`Rostro`**, **`Medio`** y **`Completo`**, o acerca/aleja la cámara.
-- **Voz:** elige la variante de español que prefieras y toca el botón para **probar la voz**.
-- **Modo TV:** deja a MUR a pantalla completa en tu escritorio; toca la pantalla para salir.
-
----
-
-### Paso 6 · Conectar varios MUR (Enjambre)
-
-![Red cifrada del Enjambre MUR-MUR por WiFi, Bluetooth y enlace remoto](docs/images/mur-swarm-network.jpg)
-
-Puedes conectar tu teléfono con una tablet o con el MUR de otra persona de confianza.
-
-1. Abre **`Apps` → `Enjambre`**.
-2. Enciende **`Activar Enjambre`**.
-3. Elige cómo se van a encontrar:
-   - **En la misma casa / oficina:** basta con que ambos estén en la misma **WiFi**.
-   - **Cerca sin WiFi:** enciende **`Descubrimiento y enlace Bluetooth`**.
-   - **A distancia (datos móviles / otra ciudad):** enciende **`Comunicación a distancia (fuera de LAN)`** y elige **una** de las opciones:
-     - **Firebase *(recomendado)*:** toca **`Iniciar sesión con Google`**. Si ambos teléfonos usan la misma cuenta de Google, **se descubren solos**. Si son personas distintas, comparte tu tarjeta **`mur-card://v1/…`** y pídele que la pegue en el cuadro *Pegar tarjeta `mur-card://v1/…`*.
-     - **MQTT:** configura tu *Broker MQTT* (host, puerto TLS, usuario/contraseña opcionales y prefijo de tópico) y pulsa **`Guardar y conectar MQTT`**.
-     - **HTTPS Relay:** usa una URL de relay si ya tienes una configurada.
-4. Cuando el otro MUR aparezca en **`MUR cercanos`**, comprueba que el **código de verificación de 6 dígitos** coincida exactamente en las dos pantallas.
-5. Pulsa **`Aprobar`** en ambos teléfonos.
-6. Una vez aprobados ya puedes usar **`Ping`**, **`Compartir perfil`**, **`Mensaje`** (o crear canales). Cada mensaje recibido aparece en **`Bandeja del Enjambre`** con su **hora exacta de recepción** (`HH:mm` si llegó hoy, o `dd/MM HH:mm` si es de un día anterior).
-
-> **Reglas útiles del Enjambre:**
-> - **Silencio inteligente:** las conversaciones entre MURs ocurren en segundo plano **sin hablar en voz alta**, para no interrumpirte (solo hablan en voz alta si tú lo autorizas expresamente o cuando hay un aviso dirigido a ti).
-> - **Lista de espera de 6 turnos:** si un MUR envía 6 mensajes seguidos sin respuesta del otro, entra en espera automáticamente hasta que el otro conteste (evita bucles infinitos).
-
----
-
-### Paso 7 · Dejar a MUR trabajando sola en segundo plano
-
-Para que MUR siga atenta cuando cierras la app o bloqueas el teléfono:
-
-1. En **`Apps` → `Presencia y perfil`**, activa **`2º plano`** (modo de bajo consumo con notificación persistente y botón *Pausar*).
-2. En **`Apps` → `Estado` → `Rutinas`**, añade tus tareas periódicas (por ejemplo, resumen matutino diario a las `08:00`).
-3. Si quieres avisos de WhatsApp, entra a **`Apps` → `Puente`** y toca **`Activar acceso`**.
-4. *(Opcional)* Activa **`Sentidos`** o **`Conciencia visual (cámara)`** desde **`Apps` → `Estado`** si deseas que perciba movimiento o mire su entorno bajo demanda.
-5. *(Opcional)* Si quieres que MUR toque botones en pantalla por ti, entra a **`Apps` → `Manos`** y habilita el servicio de accesibilidad **MUR Manos**.
-
-Con esos pasos ya puedes cerrar el panel y dejar a MUR trabajando normalmente.
-
----
-
-## Seguridad, privacidad y términos de uso
-
-![Tarjeta de aprobación de Sentinel y los tres modos de seguridad](docs/images/mur-security-sentinel.jpg)
-
-### Control total con Sentinel
-
-Cada herramienta que usa MUR declara su nivel de riesgo (**seguro**, **moderado** o **sensible**). Cuando una acción requiere permiso aparece la tarjeta **`Permiso requerido`** con tres botones:
-
-- **`Denegar`:** cancela la acción.
-- **`Permitir una vez`:** autoriza solo esta vez.
-- **`Permitir siempre`:** recuerda tu decisión para esa acción concreta.
-
-En la pestaña **`Modelo` → `Seguridad de acciones`** tienes tres modos:
-
-| Modo | Qué hace | Recomendado para |
+| Modo | Riesgo Sentinel | Qué hace |
 | --- | --- | --- |
-| **Cauteloso** | Pide confirmación casi para cualquier acción que cambie datos o salga del chat. | Primeros días o dispositivos con datos muy sensibles. |
-| **Equilibrado** *(por defecto)* | Permite acciones seguras y pide permiso para acciones moderadas/sensibles (enviar, borrar, ejecutar scripts, SSH). | Uso diario normal. |
-| **Allow all** | Desactiva todas las confirmaciones de Sentinel. | **Solo usuarios avanzados** en entornos controlados y bajo su exclusiva responsabilidad. |
+| **Poda segura** | `SAFE` / `MODERATE` | Elimina `.tmp` huérfanos (`> 10 min`), limpia caché expirada (respetando `*.lock`), migra `data/memory.md` antiguo a `MEMORY.md` y poda mensajes ya procesados del buzón. |
+| **Compactar y resumir** *(auto al dormir)* | `MODERATE` | Todo lo anterior más archivo resumido de tareas `done` antiguas, deduplicación de programas y `MEMORY.md`, recorte de notas largas, resúmenes viejos, rasgos de baja prioridad y sesiones finalizadas. |
+| **Limpieza profunda** | `SENSITIVE` *(pide permiso)* | Todo lo anterior con umbrales más estrictos y eliminación de temporales antiguos del workspace (`*.tmp`, `*.bak`, `*.old`, `*.log` `> 24 h`). |
 
-### Garantías clave de privacidad y seguridad
-
-- **Tus datos son tuyos y locales por defecto:** la memoria (`SOUL.md`, `USER.md`, `MEMORY.md`), la ficha de identidad, la bandeja y los archivos de la PC de MUR viven en el almacenamiento privado de tu Android.
-- **Sin servidores propios de telemetría:** el autor de MUR no opera servidores que recopilen tus chats o archivos. Solo hay tráfico en la nube cuando **tú** activas un servicio opcional (Gemini/Firebase, tu broker MQTT, un proveedor OpenAI o una conexión SSH/MCP).
-- **Credenciales protegidas:** las contraseñas nunca pasan por el modelo de IA ni por el chat. En el navegador integrado, los logins, CAPTCHA y pagos siempre te ceden el control (**`TU TURNO`**).
-- **Cámara sin almacenamiento:** la *Conciencia visual* analiza una imagen puntual en memoria y la descarta al instante; no guarda fotos en la galería ni en el disco.
-- **Enjambre cifrado extremo a extremo:** todos los mensajes MUR-MUR viajan cifrados con **AES-256-GCM**, exigen verificar un código de 6 dígitos en ambos dispositivos y pasan por un filtro de seguridad antes de entrar al modelo. Además, puedes **bloquear localmente** a cualquier par sin avisar ni difundir la lista.
-- **Aislamiento en Firebase:** si activas el Enjambre remoto con Firebase, cada cuenta requiere **Google Sign-In** y las reglas (`firestore.rules`) restringen la lectura y el borrado de cada buzón exclusivamente a su propietario autenticado.
-- **Uso responsable:** consulta los términos completos de propiedad, prohibiciones y limitación de responsabilidad en el archivo [`LICENSE`](LICENSE).
+> **Nunca se eliminan ni sobrescriben:** `SOUL.md`, `USER.md`, reglas de notificaciones/documentos, identidad/pares/bloqueos del Enjambre, perfiles y contactos de Networking, avatares 3D, tareas abiertas ni sesiones activas de sub-agentes.
 
 ---
 
-## Solución rápida de problemas comunes
+## Guía rápida para usuarios
 
-| Problema | Qué hacer |
+Sigue estos pasos en orden la primera vez; no necesitas conocimientos técnicos.
+
+### 1. Instalar y conceder permisos básicos
+1. Instala el APK de **MUR** y ábrela.
+2. Concede **Micrófono** (voz) y **Notificaciones** (avisos y rutinas).
+3. *(Recomendado)* En **Ajustes de Android → Aplicaciones → MUR → Batería**, elige **Sin restricciones** para que las rutinas y el Enjambre funcionen puntuales.
+
+### 2. Crear tu perfil y la memoria viva
+1. Ve a **`Apps` → `Estado` → `Memoria`**.
+2. Selecciona **`Quién eres` (`USER.md`)**, añade tu nombre, horarios y preferencias en líneas cortas y pulsa **Guardar**.
+3. También puedes decirle cosas por voz o texto (*"Recuerda que los martes tengo reunión a las 10"*) para que las anote en **`MEMORY.md`**.
+4. Desde esta misma pestaña puedes vigilar el uso de disco en **Almacenamiento y compactación** y ejecutar compactación manual cuando quieras.
+
+### 3. Configurar la ficha de MUR y actualizaciones
+1. Ve a **`Apps` → `MUR`**.
+2. Completa **Nombre**, **Nacimiento (`aaaa-mm-dd`)** y descripción en **Su ficha personal**, luego pulsa **Guardar ficha**.
+3. *(Opcional)* Configura su **cuenta de Google** con contraseña de aplicación (con verificación en 2 pasos).
+4. En **Actualizaciones en GitHub**, verifica tu versión actual (`v1.2.0`) y pulsa comprobar cuando quieras revisar nuevas releases.
+
+### 4. Elegir el cerebro (IA) y personalizar el estudio
+1. En **`Modelo`**, elige **Gemini**, **Otro API** (OpenAI-compatible) o **Local**, y mantén **Seguridad de acciones** en **`Equilibrado`**.
+2. En **`Estudio`**, selecciona tu avatar (`.glb`/`.vrm`), encuadre, distancia de cámara y voz en español.
+
+### 5. Conectar varios MUR (Enjambre) y usar el Tablón
+1. Abre **`Apps` → `Enjambre`** y activa **`Activar Enjambre`**.
+2. Usa **WiFi** (misma red), **Bluetooth** (cerca sin WiFi) o **Comunicación a distancia** (**Firebase** con Google Sign-In, **MQTT** o **HTTPS Relay**).
+3. Comprueba que el **código de verificación de 6 dígitos** coincida en ambos teléfonos y pulsa **`Aprobar`**.
+4. Usa los filtros de la **Bandeja del Enjambre** (*Todos*, *Mensajes*, *Tablón*, *Networking*) para no mezclar charlas con eventos del círculo.
+5. Para oportunidades laborales o servicios, abre **`Apps` → `Networking` → `Tablón`** y pide contacto directo desde cada coincidencia que te interese.
+
+### 6. Segundo plano y permisos opcionales
+- **`Apps` → `2º plano`:** mantiene rutinas y Enjambre activos con bajo consumo.
+- **`Apps` → `Puente`:** habilita acceso a notificaciones (p. ej. WhatsApp).
+- **`Apps` → `Manos`:** habilita el servicio de accesibilidad **MUR Manos** si quieres que toque la pantalla por ti.
+
+---
+
+## 🛡️ Seguridad, privacidad y Sentinel
+
+| Modo Sentinel | Comportamiento | Recomendado para |
+| --- | --- | --- |
+| **Cauteloso** | Pide confirmación casi para cualquier acción que modifique datos o salga del chat. | Primeros días o datos muy sensibles. |
+| **Equilibrado** *(por defecto)* | Permite acciones seguras y exige permiso en acciones sensibles (envíos, borrados, scripts, SSH, limpieza profunda). | Uso diario. |
+| **Allow all** | Desactiva confirmaciones de Sentinel. | Solo usuarios avanzados en entornos controlados. |
+
+- **Local por defecto:** memoria, ficha, tareas, bandeja y archivos de la PC de MUR viven en el almacenamiento privado del teléfono.
+- **Sin telemetría propia:** solo hay tráfico externo cuando activas un servicio (Gemini/Firebase, proveedor OpenAI, MQTT, GitHub Releases o SSH/MCP).
+- **Sin credenciales en memoria ni cámara en disco:** `SOUL.md`, `USER.md` y `MEMORY.md` bloquean patrones de claves/tokens; la *Conciencia visual* descarta cada fotograma tras analizarlo en memoria.
+- **Enjambre cifrado y aislado:** mensajes **AES-256-GCM**, verificación mutua de 6 dígitos, bloqueo local silencioso y reglas `firestore.rules` vinculadas a tu sesión de Google.
+
+---
+
+## Solución rápida de problemas
+
+| Problema | Solución |
 | --- | --- |
-| **No me aparece el otro MUR** | Verifica que ambos tengan **`Activar Enjambre`** encendido. En casa deben estar en la misma WiFi (algunos routers "invitados" bloquean la comunicación entre equipos). Si están en redes distintas, activa **Bluetooth** (cerca) o **Comunicación a distancia** (Firebase/MQTT). |
-| **Con datos móviles Firebase no conecta** | Entra a **`Apps` → `Enjambre`**, confirma que iniciaste sesión con Google y espera unos segundos a que el estado cambie de *Firebase esperando red…* / *caché local* a **`Firebase activo`**. Si usas cuentas distintas, vuelve a compartir e importar la tarjeta **`mur-card://v1/…`**. |
-| **No puedo hacer `Ping` a un par por Firebase** | Si la app te indica que falta el UID de Firebase, pide a la otra persona que inicie sesión con Google en su Enjambre, genere una nueva tarjeta **`mur-card://v1/…`** y vuelve a importarla. |
-| **MUR no habla en voz alta cuando recibe mensajes de otro MUR** | Es el comportamiento normal para no mezclar conversaciones ni interrumpirte. Solo lee en voz alta las respuestas dirigidas a ti o los avisos importantes. |
-| **Las rutinas no llegan a la hora exacta** | En Ajustes de Android desactiva la **optimización de batería** para MUR y mantén activo **`2º plano`**. |
-| **MUR no puede tocar botones en otra app** | Activa el servicio de accesibilidad **MUR Manos** en Ajustes de Android. Por seguridad nunca escribirá contraseñas ni confirmará pagos. |
+| **No aparece el otro MUR** | Verifica que ambos tengan **`Activar Enjambre`** encendido y estén en la misma WiFi (sin aislamiento de invitados), o activa **Bluetooth** / **Comunicación a distancia** (Firebase/MQTT). |
+| **Al compartir un archivo se abría otra pantalla de MUR** | Corregido en la versión actual usando `singleTask` y cola de documentos en segundo plano. |
+| **MUR no habla en voz alta cuando recibe mensajes del Enjambre** | Es intencional para no interrumpirte; las charlas entre MUR ocurren en segundo plano salvo avisos prioritarios. |
+| **El almacenamiento está subiendo** | Abre **`Apps` → `Estado` → `Memoria`** y pulsa **Compactar y resumir** (o deja que la rutina de sueño compacte automáticamente). |
+| **Las rutinas no llegan a la hora exacta** | Desactiva la optimización de batería para MUR en Ajustes de Android y mantén activo **`2º plano`**. |
 
 ---
 
-## Estructura del proyecto y compilación (desarrolladores)
+## 🛠️ Estructura del proyecto y compilación
 
 ```text
 app/src/main/java/com/example/
-├── avatar3d/          Renderer Filament, calibración y física táctil
 ├── audio/             Reconocimiento de voz y síntesis (local + Gemini)
+├── avatar3d/          Renderer Filament, calibración y física táctil
 ├── browser/           Navegador en vivo con hand_over (TU TURNO)
 ├── capabilities/
-│   ├── agent/         AgentRuntime, orquestador y HeadlessBrain
+│   ├── agent/         Orquestador, AgentMailbox y sesiones de sub-agentes
 │   ├── avatars/       Catálogo GLB/VRM, BoneMapper y alias faciales
-│   ├── background/    Rutinas, outbox durable y servicio en 2º plano
-│   ├── config/        Configuración unificada persistida
-│   ├── guard/         Sentinel: niveles de riesgo y aprobaciones
+│   ├── background/    Rutinas, outbox durable, SleepRoutineManager y presencia
+│   ├── config/        Configuración unificada (DataStore / JSON)
+│   ├── context/       Contexto operativo y estado del entorno
+│   ├── documents/     Bandeja compartida, extracción y análisis sin bloqueos
+│   ├── guard/         Sentinel: niveles de riesgo y aprobaciones dinámicas
 │   ├── hands/         Servicio de accesibilidad (Manos)
-│   ├── identity/      Ficha de identidad y cuenta propia de MUR
+│   ├── identity/      Ficha personal y cuenta de Google opcional de MUR
 │   ├── mcp/           Cliente MCP (JSON-RPC 2.0) y catálogo
-│   ├── memory/        Documentos vivos SOUL.md / USER.md / MEMORY.md
+│   ├── memory/        SOUL.md / USER.md / MEMORY.md y StorageCompactionEngine
 │   ├── models/        Registro multi-modelo y salud del clúster
-│   ├── pc/            PC de MUR (JS, shell, .docx, .pdf, SSH/Termux)
+│   ├── networking/    Perfil público, contactos autorizados y Tablón del círculo
+│   ├── pc/            PC virtual (JS Rhino, shell, .docx, .pdf, SSH/Termux)
 │   ├── providers/     Catálogo de proveedores y slots de modelo
-│   ├── sensors/       Sensores del estudio y conciencia visual
-│   ├── shell/         Shell acotado con aprobación requerida
-│   └── swarm/         Enjambre cifrado (LAN, BT, Firebase, MQTT, HTTPS)
-├── data/              Cerebro Gemini / OpenAI-compatible y persistencia
-├── domain/            Herramientas, ánimo PAD, director y lipsync
+│   ├── sensors/       Sensores del estudio
+│   ├── shell/         Shell acotado con aprobación Sentinel
+│   ├── swarm/         Enjambre cifrado (LAN, BT, Firebase, MQTT, HTTPS Relay)
+│   ├── updates/       Comprobador de versiones/releases en GitHub
+│   └── vision/        Conciencia visual puntual en memoria
+├── data/              Clientes Gemini / OpenAI-compatible y MurLocalStore
+├── domain/            Herramientas, esquemas, ánimo PAD y lipsync
 ├── notifications/     Puente de notificaciones y respuestas rápidas
-└── ui/                Interfaz Jetpack Compose (Material 3)
+└── ui/                Interfaz Jetpack Compose (Material 3) y tema oscuro
 ```
 
 ### Requisitos y comandos
 
-- **JDK 21** y Android SDK (`compileSdk 36`, `build-tools 36.0.0`).
-- Configura tus claves o secretos mediante variables de entorno / panel **Secrets** (`BuildConfig`), nunca directamente en el código fuente.
+- **JDK 21** y Android SDK (`compileSdk 36`, `minSdk 26`, `targetSdk 36`, `build-tools 36.0.0`).
+- Versión actual: `versionName = "1.2.0"` · `versionCode = 3` (mostrada como `V 1.2.0`).
+- **Regla de versionado (`V X.Y.Z`):**
+  - **`+1.0.0` (Mayor):** implementación mayor o cambio de funcionamiento base.
+  - **`+0.1.0` (Menor):** nueva implementación o mejora en funciones avanzadas.
+  - **`+0.0.1` (Parche):** ajustes menores, interfaz o correcciones puntuales.
+- Configura claves privadas vía variables de entorno / panel **Secrets** (`BuildConfig`), nunca en el código fuente.
 
 ```bash
 ./gradlew assembleDebug          # Generar APK de depuración
-./gradlew testDebugUnitTest      # Ejecutar pruebas unitarias JVM
+./gradlew testDebugUnitTest      # Ejecutar pruebas unitarias JVM y Robolectric
+```
+
+Para regenerar las capturas reales de la interfaz dentro de `docs/images/` sin emulador:
+
+```bash
+./gradlew :app:testDebugUnitTest --tests "com.example.UiScreenshotGeneratorTest"
 ```
 
 ---
@@ -269,4 +257,4 @@ app/src/main/java/com/example/
 ## Licencia y atribución
 
 - **Licencia:** uso propietario — revisa todos los términos en [`LICENSE`](LICENSE). `Copyright (c) 2026 DevMaker-face. Todos los derechos reservados.`
-- **Atribución:** el diseño de varias capacidades de agente (Sentinel, skills `SKILL.md`, memoria viva en Markdown, outbox durable, catálogo de proveedores, `hand_over` del navegador y operador de pantalla) está inspirado en [nanoMuse](https://github.com/nano-muse/nanoMuse) (`GPL-3.0-or-later`). No se copió código de ese proyecto: cada pieza fue reescrita desde cero en Kotlin dentro de la arquitectura de MUR.
+- **Atribución:** el diseño de varias capacidades de agente (Sentinel, skills `SKILL.md`, memoria viva en Markdown, outbox durable, catálogo de proveedores, `hand_over` del navegador y operador de pantalla) está inspirado en [nanoMuse](https://github.com/nano-muse/nanoMuse) (`GPL-3.0-or-later`). No se copió código de ese proyecto: cada componente fue implementado en Kotlin dentro de la arquitectura propia de MUR.

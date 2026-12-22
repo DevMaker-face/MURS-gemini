@@ -121,6 +121,8 @@ fun SwarmSheet(
     onImportInviteCard: (String) -> Unit = {},
     onOpenNetworking: () -> Unit = {},
     networkingPendingCount: Int = 0,
+    onListShareableFiles: () -> List<com.example.capabilities.pc.PcFileEntry> = { emptyList() },
+    onSendFile: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
     if (!visible) return
 
@@ -148,6 +150,9 @@ fun SwarmSheet(
     }
     var importCardInput by remember { mutableStateOf("") }
     var cardCopiedHint by remember { mutableStateOf(false) }
+    var filePickerPeer by remember { mutableStateOf<SwarmPeerView?>(null) }
+    var fileNoteInput by remember { mutableStateOf("") }
+    var shareableFiles by remember { mutableStateOf<List<com.example.capabilities.pc.PcFileEntry>>(emptyList()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1159,6 +1164,11 @@ fun SwarmSheet(
                     onPing = { onPing(peer.peerId) },
                     onDialogueAction = { action -> onDialogueAction(peer.peerId, action) },
                     onShareProfile = { onShareProfile(peer.peerId) },
+                    onOpenFilePicker = {
+                        shareableFiles = onListShareableFiles()
+                        fileNoteInput = ""
+                        filePickerPeer = peer
+                    },
                     onToggleSend = {
                         if (sendToPeerId == peer.peerId) {
                             sendToPeerId = null
@@ -1316,6 +1326,7 @@ fun SwarmSheet(
                         val msgCat = msg.inboxCategory()
                         val badgeColor = when {
                             msg.safetyLabel.startsWith("Aviso") -> CopperHot
+                            msgCat == SwarmInboxCategory.FILES -> Aqua
                             msgCat == SwarmInboxCategory.BOARD -> Aqua
                             msgCat == SwarmInboxCategory.NETWORKING -> CopperHot
                             msg.safetyLabel == "OK" -> Aqua
@@ -1370,13 +1381,131 @@ fun SwarmSheet(
             }
 
             Text(
-                text = "Privacidad: este enjambre solo comparte tu tarjeta pública (peer_id aleatorio, " +
-                    "nombre público y claves). Nunca se comparten credenciales, cuentas, ubicación, " +
-                    "notificaciones ni archivos.",
+                text = "Privacidad: solo se comparte tu tarjeta pública. Los archivos colaborativos " +
+                    "entre MUR salen únicamente del PC de MUR (workspace/, máx. 1 MB; sin ejecutables " +
+                    "ni secretos) y se guardan en workspace/swarm_inbox/ sin ejecutarse.",
                 style = MaterialTheme.typography.labelSmall,
                 color = Muted,
             )
         }
+    }
+
+    val targetPeer = filePickerPeer
+    if (targetPeer != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { filePickerPeer = null },
+            containerColor = Ink2,
+            titleContentColor = Bone,
+            textContentColor = Bone,
+            title = {
+                Text(
+                    text = "Enviar archivo de workspace/ a ${targetPeer.displayName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Solo se muestran archivos seguros dentro del PC de MUR (máx. 1 MB). " +
+                            "El receptor lo guarda en workspace/swarm_inbox/ sin ejecutarlo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Muted,
+                    )
+                    OutlinedTextField(
+                        value = fileNoteInput,
+                        onValueChange = { fileNoteInput = it.take(200) },
+                        label = { Text("Nota opcional", fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Aqua,
+                            unfocusedBorderColor = Line,
+                            focusedTextColor = Bone,
+                            unfocusedTextColor = Bone,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("swarm_file_note_input"),
+                    )
+                    if (shareableFiles.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = StageMid.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, Line),
+                        ) {
+                            Text(
+                                text = "No hay archivos compartibles en workspace/ todavía. " +
+                                    "Crea o guarda documentos/código (.txt, .md, .html, .js, .py, .docx, .pdf…) en el PC de MUR.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Muted,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    } else {
+                        shareableFiles.take(30).forEach { entry ->
+                            Surface(
+                                onClick = {
+                                    onSendFile(targetPeer.peerId, entry.relativePath, fileNoteInput)
+                                    filePickerPeer = null
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = StageMid.copy(alpha = 0.6f),
+                                border = BorderStroke(1.dp, Line),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_pick_file_${entry.name}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = entry.relativePath,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Bone,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = com.example.capabilities.swarm.SwarmFileTransfer.formatBytes(entry.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Aqua,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { shareableFiles = onListShareableFiles() },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text("Actualizar", color = Aqua)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { filePickerPeer = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+                ) {
+                    Text("Cerrar", color = Muted)
+                }
+            },
+        )
     }
 }
 
@@ -1394,6 +1523,7 @@ private fun SwarmPeerCard(
     onPing: () -> Unit,
     onDialogueAction: (String) -> Unit,
     onShareProfile: (() -> Unit)? = null,
+    onOpenFilePicker: (() -> Unit)? = null,
     onToggleSend: () -> Unit,
     onSendTextChange: (String) -> Unit,
     onSend: () -> Unit,
@@ -1541,6 +1671,16 @@ private fun SwarmPeerCard(
                         }
                         OutlinedButton(onClick = onToggleSend, modifier = Modifier.testTag("swarm_send_${peer.peerId}")) {
                             Text(if (sendOpen) "Cerrar" else "Mensaje", fontSize = 12.sp)
+                        }
+                        if (onOpenFilePicker != null) {
+                            OutlinedButton(
+                                onClick = onOpenFilePicker,
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("swarm_send_file_${peer.peerId}"),
+                            ) {
+                                Text("Archivo", fontSize = 12.sp)
+                            }
                         }
                         OutlinedButton(onClick = onRevoke, modifier = Modifier.testTag("swarm_revoke_${peer.peerId}")) {
                             Text("Revocar", color = Copper, fontSize = 12.sp)

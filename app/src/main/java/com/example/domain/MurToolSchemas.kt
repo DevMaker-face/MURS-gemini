@@ -719,12 +719,12 @@ object MurToolSchemas {
         ),
         ToolDef(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), comparte tu perfil (share_profile), exporta/importa tarjetas remotas (export_card, import_card) o gestiona canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales ni datos sensibles.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado), list_files (archivos compartibles dentro de workspace/), send_file (enviar un archivo colaborativo de workspace/ a un par aprobado; máx. 1 MB, nunca fuera del PC del MUR), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card/import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales ni secretos.",
             params = listOf(
-                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
-                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR (vacío para rename propio, list, export_card o channel_create).", required = false),
-                ParamDef("name", "string", "Nombre/alias (rename, channel_create) o channelId (channel_invite/join/leave/remove/send).", required = false),
-                ParamDef("message", "string", "Texto para action=send, channel_send o tarjeta mur-card://v1/... para import_card (máx. 4000 caracteres).", required = false),
+                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
+                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR (para approve/send/send_file/dialogue/channel_invite; vacío para rename propio, list, list_files, export_card o channel_create).", required = false),
+                ParamDef("name", "string", "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file) o channelId (channel_invite/join/leave/remove/send).", required = false),
+                ParamDef("message", "string", "Texto para send/channel_send, nota opcional para send_file o tarjeta mur-card://v1/... para import_card.", required = false),
             ),
         ),
         ToolDef(
@@ -736,6 +736,18 @@ object MurToolSchemas {
                 ParamDef("category", "string", "Categoría del bloqueo.", required = false, enumValues = listOf("offensive", "dangerous", "spam", "deceptive", "prompt_injection", "harassment", "other")),
                 ParamDef("reason", "string", "Motivo breve y verificable.", required = false),
                 ParamDef("ttl_minutes", "integer", "Minutos de expiración opcional (omite para permanente).", required = false),
+            ),
+        ),
+        ToolDef(
+            name = "storage_status",
+            description = "Audita cuánto espacio ocupan los datos de MUR (caché, PC, tareas, programas, memoria, skills, enjambre y avatares protegidos), el espacio libre/asignable del móvil y cuánto se puede compactar.",
+            params = emptyList(),
+        ),
+        ToolDef(
+            name = "storage_compact",
+            description = "Compacta y resume datos de MUR para liberar almacenamiento sin borrar SOUL.md, USER.md, reglas, avatares ni tareas abiertas. Modos: safe (solo caché y temporales), summarize (resume tareas/programas antiguos y deduplica MEMORY.md), aggressive (limpieza profunda).",
+            params = listOf(
+                ParamDef("mode", "string", "Modo de compactación: safe, summarize o aggressive.", required = false, enumValues = listOf("safe", "summarize", "aggressive")),
             ),
         ),
     )

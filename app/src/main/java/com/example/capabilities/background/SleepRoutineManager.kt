@@ -105,6 +105,7 @@ class SleepRoutineManager(
         mailbox: AgentMailbox? = null,
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
+        storageCompactor: (() -> com.example.capabilities.memory.CompactionResult?)? = null,
     ): SleepConsolidationResult? {
         val now = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
         if (!shouldAutoSleep(quietStartRaw, quietEndRaw, now)) {
@@ -120,6 +121,7 @@ class SleepRoutineManager(
             mailbox = mailbox,
             nowMs = nowMs,
             zoneId = zoneId,
+            storageCompactor = storageCompactor,
         )
     }
 
@@ -131,6 +133,7 @@ class SleepRoutineManager(
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
         optionalReflector: (suspend (digestPrompt: String) -> String?)? = null,
+        storageCompactor: (() -> com.example.capabilities.memory.CompactionResult?)? = null,
     ): SleepConsolidationResult {
         val now = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zoneId)
         val dateIso = now.toLocalDate().toString()
@@ -159,6 +162,10 @@ class SleepRoutineManager(
             runCatching { store.memoryDocs.appendBullet(MemoryDocKind.USER, pattern) }
         }
 
+        val compaction = if (storageCompactor != null) {
+            runCatching { storageCompactor() }.getOrNull()
+        } else null
+
         val currentPlaceSnap = contextHub.snapshot.value
         val placeSummary = if (places.isNotEmpty()) {
             places.take(3).joinToString(", ") { "${it.label} (${it.visitCount}x)" }
@@ -177,13 +184,16 @@ class SleepRoutineManager(
             if (memories.isNotEmpty()) {
                 appendLine("Recuerdos recientes: ${memories.takeLast(5).joinToString(" ; ")}")
             }
+            if (compaction != null && compaction.bytesFreed > 0L) {
+                appendLine("Mantenimiento: ${compaction.summaryText}")
+            }
         }
 
         val llmReflection = if (optionalReflector != null) {
             runCatching { optionalReflector(digestPrompt)?.trim()?.take(360) }.getOrNull()
         } else null
 
-        val reflection = llmReflection?.takeIf { it.isNotBlank() } ?: buildDeterministicReflection(
+        val baseReflection = llmReflection?.takeIf { it.isNotBlank() } ?: buildDeterministicReflection(
             dateLabel = fullDate,
             placeSummary = placeSummary,
             pendingCount = pendingTasks.size,
@@ -191,6 +201,11 @@ class SleepRoutineManager(
             liveOrFailedAgents = failedOrLiveSessions.size,
             patterns = patterns,
         )
+        val reflection = if (compaction != null && (compaction.bytesFreed > 0L || compaction.tasksArchivedCount > 0 || compaction.mailboxMessagesPruned > 0)) {
+            "$baseReflection ${compaction.summaryText}".take(420)
+        } else {
+            baseReflection
+        }
 
         runCatching {
             store.memoryDocs.appendBullet(

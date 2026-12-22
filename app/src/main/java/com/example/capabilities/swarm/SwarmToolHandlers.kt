@@ -38,6 +38,31 @@ object SwarmToolHandlers {
             "end_dialogue", "detener_charla", "terminar_conversacion" -> hub.dialogueAction("end", peerId)
             "export_card", "exportar_tarjeta" -> hub.exportInviteCard()
             "import_card", "importar_tarjeta" -> hub.importInviteCard(message.ifBlank { name })
+            "list_files", "listar_archivos", "workspace_files" -> {
+                val files = hub.listShareableFiles()
+                if (files.isEmpty()) {
+                    "No hay archivos compartibles en tu PC (workspace/). Se permiten documentos y código (máx. 1 MB; sin ejecutables ni secretos)."
+                } else {
+                    buildString {
+                        appendLine("Archivos compartibles dentro de workspace/ (${files.size}):")
+                        files.take(40).forEach { entry ->
+                            appendLine("- ${entry.relativePath} (${SwarmFileTransfer.formatBytes(entry.size)})")
+                        }
+                        append("Para enviar uno a un MUR aprobado: swarm_peer_action(action=\"send_file\", peer_id=\"...\", name=\"<ruta_relativa>\", message=\"<nota opcional>\").")
+                    }
+                }
+            }
+            "send_file", "enviar_archivo", "file" -> {
+                val path = name.ifBlank { message }
+                val note = if (name.isNotBlank()) message else ""
+                if (peerId.isBlank()) {
+                    "Indica peer_id del MUR aprobado al que quieres enviar el archivo."
+                } else if (path.isBlank()) {
+                    "Indica la ruta relativa dentro de workspace/ en 'name' (ej. 'notas/plan.md' o 'script.py')."
+                } else {
+                    hub.sendWorkspaceFile(peerId = peerId, relativePath = path, note = note)
+                }
+            }
             else -> hub.peerAction(
                 action = cleanAction,
                 peerId = peerId,

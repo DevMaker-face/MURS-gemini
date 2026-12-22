@@ -149,6 +149,7 @@ data class SwarmInboxMessage(
 enum class SwarmInboxCategory(val labelEs: String) {
     ALL("Todos"),
     MESSAGES("Mensajes"),
+    FILES("Archivos"),
     BOARD("Tablón"),
     NETWORKING("Networking"),
 }
@@ -156,7 +157,44 @@ enum class SwarmInboxCategory(val labelEs: String) {
 fun SwarmInboxMessage.inboxCategory(): SwarmInboxCategory = when {
     safetyLabel.startsWith("Tablón", ignoreCase = true) -> SwarmInboxCategory.BOARD
     safetyLabel.startsWith("Networking", ignoreCase = true) -> SwarmInboxCategory.NETWORKING
+    safetyLabel.startsWith("Archivo", ignoreCase = true) -> SwarmInboxCategory.FILES
     else -> SwarmInboxCategory.MESSAGES
+}
+
+/**
+ * Etiquetado explícito de remitentes para que MUR jamás confunda al dueño local
+ * del dispositivo con otro MUR del enjambre, una persona externa o un sub-agente interno.
+ */
+object SwarmSpeakerContext {
+    fun localIdentityLine(localMurName: String, localPeerId: String): String {
+        val murLabel = localMurName.trim().ifBlank { "MUR" }
+        val idSuffix = localPeerId.trim().takeIf { it.isNotBlank() }?.let { " (peer:$it)" }.orEmpty()
+        return "Tu instancia local es «$murLabel»$idSuffix. Tu único USUARIO/DUEÑO es la persona física que sostiene este móvil."
+    }
+
+    fun peerHistoryNote(peerName: String, peerId: String, snippet: String, autonomous: Boolean): String {
+        val name = peerName.trim().ifBlank { "MUR" }
+        val tag = if (autonomous) "CHARLA_AUTÓNOMA" else "MENSAJE_EXTERNO"
+        val cleanSnippet = snippet.replace('\n', ' ').trim().take(80)
+        return "[EVENTO_NO_USUARIO · $tag · PAR_MUR «$name» (peer:$peerId) — NO ES TU USUARIO]: $cleanSnippet"
+    }
+
+    fun dialogueStartHistoryNote(peerName: String, peerId: String): String {
+        val name = peerName.trim().ifBlank { "MUR" }
+        return "[EVENTO_NO_USUARIO · INICIO_CHARLA · PAR_MUR «$name» (peer:$peerId) — NO ES TU USUARIO]"
+    }
+
+    fun mailboxHistoryNote(fromId: String, snippet: String): String {
+        val isPeer = fromId.startsWith("peer:", ignoreCase = true)
+        val role = if (isPeer) "PAR_MUR" else "SUB_AGENTE"
+        val cleanSnippet = snippet.replace('\n', ' ').trim().take(80)
+        return "[EVENTO_NO_USUARIO · $role «$fromId» — NO ES TU USUARIO]: $cleanSnippet"
+    }
+
+    fun fileReceivedHistoryNote(peerName: String, peerId: String, fileName: String, relativePath: String): String {
+        val name = peerName.trim().ifBlank { "MUR" }
+        return "[EVENTO_NO_USUARIO · ARCHIVO_RECIBIDO · PAR_MUR «$name» (peer:$peerId) — NO ES TU USUARIO]: $fileName guardado en workspace/$relativePath (sin ejecutar)"
+    }
 }
 
 enum class SwarmAlertKind {
