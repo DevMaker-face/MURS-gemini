@@ -128,4 +128,20 @@
     <string name="vision_btn_grant_permission">Permitir cámara</string>
     <string name="vision_permission_denied">Activa el permiso de cámara para que MUR pueda reconocerte y ver dónde estás.</string>
     <string name="vision_privacy_note">Analiza un fotograma puntual en memoria sin guardar fotos en el dispositivo.</string>
+    <string name="btn_documents">Documentos</string>
+    <string name="docs_sheet_title">Documentos compartidos</string>
+    <string name="docs_btn_pick_file">Elegir archivo</string>
+    <string name="docs_privacy_untouched_note">Privacidad: MUR aún no ha abierto ni leído el contenido de este archivo. Si lo deniegas, no lo tocará.</string>
+    <string name="docs_empty_title">Comparte archivos con MUR</string>
+    <string name="docs_empty_body">Comparte un adjunto desde Gmail, WhatsApp o Descargas usando el botón Compartir de Android → MUR, o elige un archivo arriba. MUR siempre te pedirá permiso antes de abrirlo y memoriza quién sí y quién no.</string>
+    <string name="btn_networking">Networking</string>
+    <string name="networking_sheet_title">Networking del círculo</string>
+    <string name="networking_tab_requests">Solicitudes</string>
+    <string name="networking_tab_contacts">Contactos</string>
+    <string name="networking_tab_profile">Mi perfil</string>
+    <string name="networking_tab_circle">MURs</string>
+    <string name="networking_privacy_note">Los MUR del Enjambre no son tus contactos personales. Tu teléfono, WhatsApp o correo nunca se comparte automáticamente: MUR siempre pide tu autorización a viva voz o toque antes de enviarlo.</string>
+    <string name="github_updates_title">Actualizaciones en GitHub</string>
+    <string name="github_updates_check_btn">Buscar actualización</string>
+    <string name="github_updates_open_btn">Descargar en GitHub</string>
 </resources>

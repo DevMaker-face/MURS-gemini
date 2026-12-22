@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.example.capabilities.documents.AnalyzedDocumentRecord
+import com.example.capabilities.documents.DocumentAccessPolicy
+import com.example.capabilities.documents.DocumentAccessRule
 import com.example.capabilities.memory.MemoryDocKind
 import com.example.capabilities.memory.MurMemoryDocs
 import com.example.domain.AvatarPersona
@@ -42,6 +45,12 @@ private data class LearnedTraitsWrapper(val traits: List<LearnedUserTrait> = emp
 
 @Serializable
 private data class NotificationRulesWrapper(val rules: List<NotificationSenderRule> = emptyList())
+
+@Serializable
+private data class DocumentRulesWrapper(val rules: List<DocumentAccessRule> = emptyList())
+
+@Serializable
+private data class AnalyzedDocumentsWrapper(val records: List<AnalyzedDocumentRecord> = emptyList())
 
 @Serializable
 data class MurProgram(
@@ -96,6 +105,8 @@ class MurLocalStore(private val context: Context) {
     private val posesFile: File by lazy { File(dataDir, "body-movimientos.json") }
     private val traitsFile: File by lazy { File(dataDir, "learned-user-traits.json") }
     private val notificationRulesFile: File by lazy { File(dataDir, "notification-rules.json") }
+    private val documentRulesFile: File by lazy { File(dataDir, "document-access-rules.json") }
+    private val analyzedDocumentsFile: File by lazy { File(dataDir, "analyzed-documents.json") }
 
     val userPrefsFlow: Flow<MurUserPrefs> = context.murDataStore.data.map { prefs ->
         val rawModels = prefs[keyOpenAiModels].orEmpty()
@@ -580,6 +591,181 @@ class MurLocalStore(private val context: Context) {
         return rules.joinToString("\n") { r ->
             "- ${r.target}: ${r.policy.labelEs} (leídos: ${r.acceptedCount}, rechazados: ${r.declinedCount})"
         }
+    }
+
+    // --- Shared Document & Email Attachment Access Rules ---
+    @Synchronized
+    fun readDocumentRules(): List<DocumentAccessRule> {
+        if (!documentRulesFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<DocumentRulesWrapper>(documentRulesFile.readText()).rules
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    private fun writeDocumentRules(rules: List<DocumentAccessRule>) {
+        documentRulesFile.writeText(json.encodeToString(DocumentRulesWrapper(rules)))
+    }
+
+    @Synchronized
+    fun upsertDocumentRule(
+        target: String,
+        policy: DocumentAccessPolicy,
+        acceptedDelta: Int = 0,
+        declinedDelta: Int = 0,
+        syncNotificationRule: Boolean = true,
+    ): DocumentAccessRule {
+        val cleanTarget = target.trim().take(80).ifBlank { "General" }
+        val now = System.currentTimeMillis()
+        val list = readDocumentRules().toMutableList()
+        val normTarget = slugify(cleanTarget)
+        val idx = list.indexOfFirst { slugify(it.target) == normTarget }
+        val saved = if (idx >= 0) {
+            val prev = list[idx]
+            val merged = prev.copy(
+                target = cleanTarget,
+                policy = policy,
+                acceptedCount = (prev.acceptedCount + acceptedDelta).coerceAtLeast(0),
+                declinedCount = (prev.declinedCount + declinedDelta).coerceAtLeast(0),
+                updatedAtMs = now,
+            )
+            list[idx] = merged
+            merged
+        } else {
+            val created = DocumentAccessRule(
+                id = "dr_${java.lang.Long.toString(now, 36)}_${list.size}",
+                target = cleanTarget,
+                policy = policy,
+                acceptedCount = acceptedDelta.coerceAtLeast(0),
+                declinedCount = declinedDelta.coerceAtLeast(0),
+                updatedAtMs = now,
+            )
+            list += created
+            created
+        }
+        writeDocumentRules(list.takeLast(120))
+        if (syncNotificationRule) {
+            val notifPolicy = when (policy) {
+                DocumentAccessPolicy.ALLOW_ALWAYS -> NotificationRulePolicy.ALWAYS_READ
+                DocumentAccessPolicy.DENY_ALWAYS -> NotificationRulePolicy.IGNORE
+                DocumentAccessPolicy.ASK_FIRST -> NotificationRulePolicy.ASK_FIRST
+            }
+            upsertNotificationRule(
+                target = cleanTarget,
+                policy = notifPolicy,
+                acceptedDelta = acceptedDelta,
+                declinedDelta = declinedDelta,
+            )
+        }
+        val detail = when (policy) {
+            DocumentAccessPolicy.ALLOW_ALWAYS ->
+                "Autorizado para leer correos, adjuntos y documentos de $cleanTarget (${saved.acceptedCount}x)."
+            DocumentAccessPolicy.DENY_ALWAYS ->
+                "PROHIBIDO abrir o leer correos, adjuntos y documentos de $cleanTarget (${saved.declinedCount}x)."
+            DocumentAccessPolicy.ASK_FIRST ->
+                "Preguntar siempre antes de abrir documentos de $cleanTarget (${saved.acceptedCount} aceptados, ${saved.declinedCount} denegados)."
+        }
+        upsertLearnedTrait(
+            category = LearningCategory.CONTEXT_RULE,
+            subject = "Docs · $cleanTarget",
+            detail = detail,
+            confidence = when (policy) {
+                DocumentAccessPolicy.DENY_ALWAYS -> 0.99f
+                DocumentAccessPolicy.ALLOW_ALWAYS -> 0.94f
+                DocumentAccessPolicy.ASK_FIRST -> 0.78f
+            },
+        )
+        return saved
+    }
+
+    @Synchronized
+    fun deleteDocumentRule(ruleId: String) {
+        val existing = readDocumentRules().firstOrNull { it.id == ruleId }
+        val filtered = readDocumentRules().filterNot { it.id == ruleId }
+        writeDocumentRules(filtered)
+        if (existing != null) {
+            val normSubject = slugify("Docs · ${existing.target}")
+            val remainingTraits = readLearnedTraits().filterNot {
+                it.category == LearningCategory.CONTEXT_RULE && slugify(it.subject) == normSubject
+            }
+            writeLearnedTraits(remainingTraits)
+        }
+    }
+
+    @Synchronized
+    fun removeDocumentRuleByTarget(target: String): Boolean {
+        val normTarget = slugify(target)
+        if (normTarget.isBlank()) return false
+        val current = readDocumentRules()
+        val matched = current.filter {
+            slugify(it.target) == normTarget ||
+                (normTarget.length >= 3 && slugify(it.target).contains(normTarget))
+        }
+        if (matched.isEmpty()) return false
+        writeDocumentRules(current.filterNot { it in matched })
+        matched.forEach { rule ->
+            unignoreNotificationTarget(rule.target)
+            val normSubject = slugify("Docs · ${rule.target}")
+            val remainingTraits = readLearnedTraits().filterNot {
+                it.category == LearningCategory.CONTEXT_RULE && slugify(it.subject) == normSubject
+            }
+            writeLearnedTraits(remainingTraits)
+        }
+        return true
+    }
+
+    @Synchronized
+    fun recordDocumentDecision(
+        target: String,
+        accepted: Boolean,
+        rememberAlways: Boolean,
+    ): DocumentAccessRule {
+        val cleanTarget = target.trim().take(80).ifBlank { "General" }
+        val normTarget = slugify(cleanTarget)
+        val existing = readDocumentRules().firstOrNull { slugify(it.target) == normTarget }
+        val nextPolicy = when {
+            rememberAlways && accepted -> DocumentAccessPolicy.ALLOW_ALWAYS
+            rememberAlways && !accepted -> DocumentAccessPolicy.DENY_ALWAYS
+            existing != null -> existing.policy
+            else -> DocumentAccessPolicy.ASK_FIRST
+        }
+        return upsertDocumentRule(
+            target = cleanTarget,
+            policy = nextPolicy,
+            acceptedDelta = if (accepted) 1 else 0,
+            declinedDelta = if (!accepted) 1 else 0,
+            syncNotificationRule = rememberAlways,
+        )
+    }
+
+    fun documentRulesDigest(): String {
+        val rules = readDocumentRules()
+        if (rules.isEmpty()) return ""
+        return rules.joinToString("\n") { r ->
+            "- ${r.target}: ${r.policy.labelEs} (permitidos: ${r.acceptedCount}, denegados: ${r.declinedCount})"
+        }
+    }
+
+    // --- Analyzed Document Summaries (never copies raw user files) ---
+    @Synchronized
+    fun readAnalyzedDocuments(): List<AnalyzedDocumentRecord> {
+        if (!analyzedDocumentsFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<AnalyzedDocumentsWrapper>(analyzedDocumentsFile.readText()).records
+        }.getOrDefault(emptyList())
+    }
+
+    @Synchronized
+    fun saveAnalyzedDocument(record: AnalyzedDocumentRecord) {
+        val current = readAnalyzedDocuments().filterNot { it.id == record.id }
+        val updated = (listOf(record) + current).take(25)
+        analyzedDocumentsFile.writeText(json.encodeToString(AnalyzedDocumentsWrapper(updated)))
+    }
+
+    @Synchronized
+    fun deleteAnalyzedDocument(recordId: String) {
+        val updated = readAnalyzedDocuments().filterNot { it.id == recordId }
+        analyzedDocumentsFile.writeText(json.encodeToString(AnalyzedDocumentsWrapper(updated)))
     }
 
     // --- Programs & Automation Scripts ---

@@ -42,8 +42,10 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Laptop
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
@@ -184,12 +187,16 @@ fun ControlPanel(
     onRemoveCustomAvatar: () -> Unit = {},
     onOpenBrowser: () -> Unit,
     onOpenNotifications: () -> Unit = {},
+    onOpenDocuments: () -> Unit = {},
+    pendingDocumentsCount: Int = 0,
     onOpenInspector: () -> Unit,
     onOpenMcp: () -> Unit = {},
     mcpToolsCount: Int = 0,
     onOpenSwarm: () -> Unit = {},
     swarmEnabled: Boolean = false,
     swarmPeerCount: Int = 0,
+    onOpenNetworking: () -> Unit = {},
+    networkingPendingCount: Int = 0,
     onOpenHands: () -> Unit = {},
     handsEnabled: Boolean = false,
     onToggleTvMode: () -> Unit,
@@ -203,6 +210,8 @@ fun ControlPanel(
     sensorsEnabled: Boolean = true,
     sensorsSubtitle: String = "Auto",
     onToggleStudioSensors: () -> Unit = {},
+    githubUpdateAvailableVersion: String? = null,
+    currentAppVersion: String = com.example.BuildConfig.VERSION_NAME,
     modifier: Modifier = Modifier,
 ) {
     var activeTab by remember { mutableStateOf(initialTab) }
@@ -311,12 +320,12 @@ fun ControlPanel(
                                             .clip(CircleShape)
                                             .background(CopperHot),
                                     )
-                                } else if (tab == PanelTab.APPS && unreadNotificationsCount > 0) {
+                                } else if (tab == PanelTab.APPS && (unreadNotificationsCount > 0 || githubUpdateAvailableVersion != null)) {
                                     Box(
                                         modifier = Modifier
                                             .size(7.dp)
                                             .clip(CircleShape)
-                                            .background(Aqua),
+                                            .background(if (githubUpdateAvailableVersion != null) CopperHot else Aqua),
                                     )
                                 }
                             }
@@ -389,6 +398,8 @@ fun ControlPanel(
                             hologramPinned = hologramPinned,
                             onOpenBrowser = onOpenBrowser,
                             onOpenNotifications = onOpenNotifications,
+                            onOpenDocuments = onOpenDocuments,
+                            pendingDocumentsCount = pendingDocumentsCount,
                             onOpenInspector = onOpenInspector,
                             onOpenPc = onOpenPc,
                             onOpenHands = onOpenHands,
@@ -396,6 +407,8 @@ fun ControlPanel(
                             onOpenSwarm = onOpenSwarm,
                             swarmEnabled = swarmEnabled,
                             swarmPeerCount = swarmPeerCount,
+                            onOpenNetworking = onOpenNetworking,
+                            networkingPendingCount = networkingPendingCount,
                             onToggleHologram = onToggleHologram,
                             onOpenAccount = onOpenAccount,
                             backgroundPresenceEnabled = backgroundPresenceEnabled,
@@ -403,6 +416,8 @@ fun ControlPanel(
                             sensorsEnabled = sensorsEnabled,
                             sensorsSubtitle = sensorsSubtitle,
                             onToggleStudioSensors = onToggleStudioSensors,
+                            githubUpdateAvailableVersion = githubUpdateAvailableVersion,
+                            currentAppVersion = currentAppVersion,
                         )
                     }
                 }
@@ -819,6 +834,8 @@ private fun AppsTab(
     hologramPinned: Boolean,
     onOpenBrowser: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onOpenDocuments: () -> Unit = {},
+    pendingDocumentsCount: Int = 0,
     onOpenInspector: () -> Unit,
     onOpenPc: () -> Unit,
     onOpenHands: () -> Unit,
@@ -826,6 +843,8 @@ private fun AppsTab(
     onOpenSwarm: () -> Unit = {},
     swarmEnabled: Boolean = false,
     swarmPeerCount: Int = 0,
+    onOpenNetworking: () -> Unit = {},
+    networkingPendingCount: Int = 0,
     onToggleHologram: () -> Unit,
     onOpenAccount: () -> Unit,
     backgroundPresenceEnabled: Boolean = false,
@@ -833,6 +852,8 @@ private fun AppsTab(
     sensorsEnabled: Boolean = true,
     sensorsSubtitle: String = "Auto",
     onToggleStudioSensors: () -> Unit = {},
+    githubUpdateAvailableVersion: String? = null,
+    currentAppVersion: String = com.example.BuildConfig.VERSION_NAME,
 ) {
     val webTiles = listOf(
         AppTileSpec(
@@ -856,6 +877,15 @@ private fun AppsTab(
             active = unreadNotificationsCount > 0,
             testTag = "notifications_bridge_button",
             onClick = onOpenNotifications,
+        ),
+        AppTileSpec(
+            label = stringResource(R.string.btn_documents),
+            subtitle = if (pendingDocumentsCount > 0) "$pendingDocumentsCount pendiente" else "PDF · Office",
+            icon = Icons.Filled.Description,
+            accent = if (pendingDocumentsCount > 0) CopperHot else Aqua,
+            active = pendingDocumentsCount > 0,
+            testTag = "documents_button",
+            onClick = onOpenDocuments,
         ),
     )
 
@@ -913,6 +943,15 @@ private fun AppsTab(
             testTag = "swarm_button",
             onClick = onOpenSwarm,
         ),
+        AppTileSpec(
+            label = stringResource(R.string.btn_networking),
+            subtitle = if (networkingPendingCount > 0) "$networkingPendingCount pendiente" else "Círculo",
+            icon = Icons.Filled.Groups,
+            accent = if (networkingPendingCount > 0) CopperHot else Aqua,
+            active = networkingPendingCount > 0,
+            testTag = "networking_button",
+            onClick = onOpenNetworking,
+        ),
     )
 
     val presenceTiles = listOf(
@@ -927,10 +966,14 @@ private fun AppsTab(
         ),
         AppTileSpec(
             label = "MUR",
-            subtitle = "Perfil",
-            icon = Icons.Filled.AccountCircle,
+            subtitle = if (githubUpdateAvailableVersion != null) {
+                "Nueva v$githubUpdateAvailableVersion"
+            } else {
+                "v$currentAppVersion"
+            },
+            icon = if (githubUpdateAvailableVersion != null) Icons.Filled.SystemUpdate else Icons.Filled.AccountCircle,
             accent = CopperHot,
-            active = false,
+            active = githubUpdateAvailableVersion != null,
             testTag = "account_button",
             onClick = onOpenAccount,
         ),
@@ -958,6 +1001,45 @@ private fun AppsTab(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (githubUpdateAvailableVersion != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = CopperHot.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, CopperHot),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenAccount)
+                    .testTag("apps_github_update_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SystemUpdate,
+                        contentDescription = null,
+                        tint = CopperHot,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Nueva versión v$githubUpdateAvailableVersion en GitHub",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Bone,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "Toca para ver novedades y descargar (actual: v$currentAppVersion)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CopperHot,
+                        )
+                    }
+                }
+            }
+        }
         SettingsSection(
             title = "Red y avisos",
             subtitle = "Navegador web y notificaciones entrantes",

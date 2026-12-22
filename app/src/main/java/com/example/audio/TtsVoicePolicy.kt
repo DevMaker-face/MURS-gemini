@@ -42,8 +42,9 @@ data class TtsPolicyContext(
  *    (`swarmReadPeerAloud == true` y par en proximidad `NEAR`), y siempre que el
  *    dispositivo no esté en mano/bolsillo/en uso ni el usuario esté interactuando
  *    con MUR o en modo silencioso.
- *  - Si el usuario activa modo silencioso (`voiceSilentMode`), anula todo TTS
- *    excepto notificaciones críticas dirigidas al usuario.
+ *  - El modo silencioso (`voiceSilentMode`) desactiva únicamente la viva voz de la
+ *    conversación entre MUR (`SWARM_DIALOGUE`), que continúa en segundo plano y en
+ *    silencio. No silencia las respuestas directas ni los avisos al usuario.
  */
 object TtsVoicePolicy {
 
@@ -53,18 +54,16 @@ object TtsVoicePolicy {
         }
         val proactivityOff = Proactivity.isPaused(ctx.proactiveLevel)
         return when (ctx.category) {
-            TtsCategory.USER_DIRECT_REPLY -> !ctx.voiceSilentMode
+            TtsCategory.USER_DIRECT_REPLY -> true
             TtsCategory.USER_NOTIFICATION -> {
-                if (ctx.voiceSilentMode) {
-                    false
-                } else if (ctx.isExplicitUserRequest) {
+                if (ctx.isExplicitUserRequest) {
                     true
                 } else {
                     !proactivityOff && !ctx.inQuietHours
                 }
             }
             TtsCategory.SYSTEM_ALERT -> {
-                !ctx.voiceSilentMode && !proactivityOff && !ctx.inQuietHours
+                !proactivityOff && !ctx.inQuietHours
             }
             TtsCategory.SWARM_DIALOGUE -> {
                 ctx.swarmReadPeerAloud &&

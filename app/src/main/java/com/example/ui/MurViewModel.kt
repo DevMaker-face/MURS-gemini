@@ -5,6 +5,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
@@ -12,6 +17,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.audio.SpeechController
 import com.example.audio.TtsCategory
 import com.example.audio.TtsPolicyContext
@@ -41,6 +47,33 @@ import com.example.capabilities.avatars.AvatarControl
 import com.example.capabilities.avatars.AvatarLibrary
 import com.example.capabilities.avatars.CustomAvatar
 import com.example.capabilities.config.MurConfigStore
+import com.example.capabilities.documents.AnalyzedDocumentRecord
+import com.example.capabilities.documents.DocumentAccessEngine
+import com.example.capabilities.documents.DocumentAccessPolicy
+import com.example.capabilities.documents.DocumentAccessRule
+import com.example.capabilities.documents.DocumentAnalyzer
+import com.example.capabilities.documents.DocumentTextExtractor
+import com.example.capabilities.documents.PendingSharedDocument
+import com.example.capabilities.documents.SharedDocumentInbox
+import com.example.capabilities.networking.BoardReply
+import com.example.capabilities.networking.BulletinKind
+import com.example.capabilities.networking.CandidateStatus
+import com.example.capabilities.networking.CircleBulletinPost
+import com.example.capabilities.networking.ContactAuthStatus
+import com.example.capabilities.networking.DeferredAlertKind
+import com.example.capabilities.networking.DeferredPresenceAlert
+import com.example.capabilities.networking.NetworkingRequestStatus
+import com.example.capabilities.networking.ProfileEvidenceSource
+import com.example.capabilities.networking.ProfileResearchSettings
+import com.example.capabilities.networking.ProgressiveProfileBuilder
+import com.example.capabilities.networking.SearchChannel
+import com.example.capabilities.networking.UserNetworkingManager
+import com.example.capabilities.networking.UserNetworkingMatcher
+import com.example.capabilities.networking.UserNetworkingState
+import com.example.capabilities.networking.UserNetworkingStore
+import com.example.capabilities.networking.UserPrivateContactInfo
+import com.example.capabilities.networking.UserPublicNetworkingProfile
+import com.example.capabilities.networking.WebFindingSource
 import com.example.capabilities.guard.ApprovalRequest
 import com.example.capabilities.guard.ApprovalResponse
 import com.example.capabilities.guard.MurGuard
@@ -67,6 +100,9 @@ import com.example.capabilities.sensors.StudioAwarenessFormatter
 import com.example.capabilities.sensors.StudioEnvironmentSnapshot
 import com.example.capabilities.swarm.SwarmPeerStatus
 import com.example.capabilities.swarm.SwarmProximity
+import com.example.capabilities.updates.DEFAULT_GITHUB_REPO
+import com.example.capabilities.updates.GitHubUpdateCheckState
+import com.example.capabilities.updates.GitHubUpdateChecker
 import com.example.data.BodyAwarenessSnapshot
 import com.example.data.LimbMovementAnalyzer
 import com.example.data.MurBrainRepository
@@ -226,6 +262,17 @@ data class MurUiState(
     val swarmReadPeerAloud: Boolean = false,
     val swarmBackgroundContinue: Boolean = false,
     val voiceSilentMode: Boolean = false,
+    val documentsSheetOpen: Boolean = false,
+    val pendingDocuments: List<PendingSharedDocument> = emptyList(),
+    val analyzedDocuments: List<AnalyzedDocumentRecord> = emptyList(),
+    val documentRules: List<DocumentAccessRule> = emptyList(),
+    val analyzingDocumentId: String? = null,
+    val documentErrorMessage: String? = null,
+    val networkingSheetOpen: Boolean = false,
+    val githubUpdateState: GitHubUpdateCheckState = GitHubUpdateCheckState.Idle,
+    val githubUpdateRepo: String = DEFAULT_GITHUB_REPO,
+    val autoCheckGithubUpdates: Boolean = true,
+    val dismissedGithubVersion: String = "",
 )
 
 /** Snapshot de un documento de memoria para la UI. */
@@ -350,6 +397,19 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     private val swarmHub: com.example.capabilities.swarm.SwarmHub =
         com.example.capabilities.swarm.SwarmHub.get(application)
     val swarmState: StateFlow<com.example.capabilities.swarm.SwarmRuntimeState> = swarmHub.state
+    private val networkingStore = UserNetworkingStore(application)
+    private val networkingManager = UserNetworkingManager(
+        store = networkingStore,
+        sendPacketToPeer = { peerId, packet -> swarmHub.sendNetworkingPacket(peerId, packet) },
+        broadcastPacket = { packet -> swarmHub.broadcastNetworkingPacket(packet) },
+        localPeerIdProvider = { swarmHub.state.value.localPeerId },
+        localMurNameProvider = { swarmHub.state.value.localName.ifBlank { "MUR" } },
+        onDeliverAlert = { alert, deliveredImmediately ->
+            handleDeliveredNetworkingAlert(alert, deliveredImmediately)
+        },
+        isUserPresentNow = { isUserPresentForNetworkingNow() },
+    )
+    val networkingState: StateFlow<UserNetworkingState> = networkingManager.state
     private val cameraAwarenessManager = com.example.capabilities.vision.CameraAwarenessManager(
         context = application,
         store = store,
@@ -414,6 +474,10 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         tools.onTriggerSleep = { triggerSleepConsolidationInternal() }
         tools.onVisionLook = { lens, focus -> executeVisionLookTool(lens, focus) }
         tools.onScreenLook = { question, includeElements -> executeScreenLookTool(question, includeElements) }
+        tools.onCircleBoardAction = { action, kind, title, details ->
+            executeCircleBoardTool(action, kind, title, details)
+        }
+        tools.onCheckGithubUpdate = { checkGithubUpdatesForTool() }
         com.example.capabilities.background.SwarmRecoveryWorker.cancel(application)
         viewModelScope.launch {
             val resumed = agentOrchestrator.resumeInterruptedSessions()
@@ -435,6 +499,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 if (autoSleep != null) {
                     _uiState.update { it.copy(moodState = autoSleep.updatedMood) }
                 }
+                maybeAutoCheckGithubUpdates(cfg)
             }
         }
         guard.approvalHandler = { request ->
@@ -486,6 +551,16 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             },
             onDialogueSpoken = { peerId, text -> lastSwarmOutbound.set(peerId to text) },
         )
+        swarmHub.setNetworkingPacketListener { peerId, peerName, packet ->
+            viewModelScope.launch {
+                networkingManager.handleInboundPacket(peerId, peerName, packet)
+            }
+        }
+        swarmHub.setPeerConnectedListener { peerId, _ ->
+            viewModelScope.launch {
+                networkingManager.syncBoardWithPeer(peerId)
+            }
+        }
         guard.isAutonomousSwarmDialogueActive = { swarmHub.isDialogueTurnActive }
         viewModelScope.launch {
             val cfg = configStore.current()
@@ -966,6 +1041,9 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                             },
                             backgroundPresenceEnabled = cfg.backgroundPresenceEnabled,
                             sensorsEnabled = cfg.sensorsEnabled,
+                            githubUpdateRepo = cfg.githubUpdateRepo.ifBlank { DEFAULT_GITHUB_REPO },
+                            autoCheckGithubUpdates = cfg.autoCheckGithubUpdates,
+                            dismissedGithubVersion = cfg.dismissedGithubVersion,
                         ),
                     )
                 }
@@ -1077,6 +1155,29 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+        viewModelScope.launch {
+            var knownPendingIds = emptySet<String>()
+            SharedDocumentInbox.pending.collect { incomingDocs ->
+                val newDocs = incomingDocs.filter { it.id !in knownPendingIds }
+                knownPendingIds = incomingDocs.map { it.id }.toSet()
+                _uiState.update { it.copy(pendingDocuments = incomingDocs) }
+                if (newDocs.isNotEmpty()) {
+                    handleNewlySharedDocuments(newDocs)
+                }
+            }
+        }
+        viewModelScope.launch {
+            sensorHub.snapshot.collect { snapshot ->
+                networkingManager.onPresenceUpdated(
+                    snapshot = snapshot,
+                    appInForeground = appInForeground,
+                )
+                maybeRunIdleProfileWebResearch(snapshot)
+            }
+        }
+        viewModelScope.launch {
+            scanHistoryForProfileInternal()
         }
     }
 
@@ -2316,7 +2417,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         if (wantsSilenceOn) {
             cancelActiveTurnForUser()
             setVoiceSilentMode(true)
-            val replyText = "Entendido, activé el modo silencioso. Solo hablaré para notificaciones críticas dirigidas a ti."
+            val replyText = "Entendido, activé el modo silencioso del Enjambre. La conversación entre MUR seguirá en segundo plano sin voz, pero seguiré respondiéndote normalmente."
             val nextHist = (_uiState.value.history +
                 ChatMessage(role = "user", content = clean) +
                 ChatMessage(role = "assistant", content = replyText)
@@ -2330,13 +2431,20 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     status = PresenceStatus.IDLE,
                 )
             }
-            showToast("Modo silencioso activado.", 3200L)
+            if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+                speakReply(
+                    text = replyText,
+                    emotion = Emotion.NEUTRAL,
+                    gestures = listOf(com.example.domain.GestureSpec(word = "entendido", name = "ok", intensity = 0.7f)),
+                )
+            }
+            showToast("Modo silencioso del Enjambre activado.", 3200L)
             return
         }
         if (wantsSilenceOff) {
             cancelActiveTurnForUser()
             setVoiceSilentMode(false)
-            val replyText = "Listo, desactivé el modo silencioso. Ya puedo hablarte normalmente."
+            val replyText = "Listo, desactivé el modo silencioso del Enjambre."
             val nextHist = (_uiState.value.history +
                 ChatMessage(role = "user", content = clean) +
                 ChatMessage(role = "assistant", content = replyText)
@@ -2355,8 +2463,39 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         UserLearningEngine.detectQuickUserPreference(clean)?.let { (cat, subject, detail) ->
             store.upsertLearnedTrait(cat, subject, detail, confidence = 0.88f)
         }
+        // Construcción progresiva silenciosa del perfil laboral desde la charla real del usuario
+        runCatching {
+            networkingManager.ingestInteractionSignals(clean, ProfileEvidenceSource.USER_CHAT)
+        }
 
         val currentState = _uiState.value
+
+        // Prioridad máxima: respuestas de voz/chat para Networking entre usuarios
+        val netState = networkingManager.state.value
+        val activeOfferReq = netState.requests.firstOrNull {
+            it.status == NetworkingRequestStatus.CANDIDATES_READY &&
+                it.candidates.any { c -> c.status == CandidateStatus.OFFERED }
+        }
+        val netVoiceIntent = UserNetworkingMatcher.classifyVoiceResponse(
+            userText = clean,
+            activeAuth = netState.activeAuthPending,
+            activeOfferRequest = activeOfferReq,
+        )
+        if (netVoiceIntent != null) {
+            handleVoiceNetworkingIntent(clean, netVoiceIntent)
+            return
+        }
+
+        val activePendingDoc = currentState.pendingDocuments.firstOrNull()
+        val docIntents = DocumentAccessEngine.classifyCommand(
+            userText = clean,
+            activePendingTarget = activePendingDoc?.effectiveRuleTarget,
+        )
+        if (docIntents.isNotEmpty()) {
+            handleDocumentCommandIntents(clean, docIntents, activePendingDoc)
+            return
+        }
+
         val activeOffer = currentState.pendingOfferedNotificationId?.let { offerId ->
             currentState.notifications.firstOrNull { it.id == offerId }
         }
@@ -2512,6 +2651,39 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         turnQueue.enqueue(userTurn)
         syncQueueCountUi()
         pumpTurnQueue()
+
+        // Enrutamiento coherente de canal: si pide oportunidades laborales según su perfil
+        // y el canal incluye el círculo de MURs, publica en el Tablón público (sin mezclar con web_search).
+        val isJobSearch = UserNetworkingMatcher.isJobOpportunitySearch(clean)
+        val searchChannel = UserNetworkingMatcher.classifySearchChannel(clean)
+        if (isJobSearch && (searchChannel == SearchChannel.CIRCLE_BOARD || searchChannel == SearchChannel.BOTH)) {
+            val existingJobPost = networkingManager.state.value.bulletinPosts.any {
+                it.isMine && it.kind == BulletinKind.SEEKING_WORK && !it.isExpired()
+            }
+            if (!existingJobPost && networkingManager.state.value.localPublicProfile.isConfigured) {
+                viewModelScope.launch {
+                    networkingManager.publishJobSearchFromProfile()
+                }
+            }
+        } else {
+            // Detección proactiva no bloqueante de necesidad de servicio/experto en el mensaje del usuario
+            val detectedNeed = UserNetworkingMatcher.detectNeedFromText(clean, fromVision = false)
+            if (!detectedNeed.isNullOrBlank() && searchChannel != SearchChannel.WEB) {
+                val alreadyOpen = networkingManager.state.value.requests.any {
+                    it.query.equals(detectedNeed, ignoreCase = true) &&
+                        it.status != NetworkingRequestStatus.RESOLVED
+                }
+                if (!alreadyOpen) {
+                    viewModelScope.launch {
+                        networkingManager.startSearch(
+                            query = detectedNeed,
+                            source = "chat_detected",
+                            urgency = "high",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -2521,7 +2693,9 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun cancelActiveTurnForUser(clearQueueOnReset: Boolean = false) {
         val running = activeQueuedTurn
-        if (activeTurnJob?.isActive == true && !clearQueueOnReset && running?.origin == TurnOrigin.AGENT) {
+        if (activeTurnJob?.isActive == true && !clearQueueOnReset &&
+            (running?.origin == TurnOrigin.AGENT || running?.origin == TurnOrigin.NETWORKING_PRIORITY)
+        ) {
             val dialogueAlreadySent = running.dialoguePeerId != null &&
                 lastSwarmOutbound.get()?.first?.equals(running.dialoguePeerId, ignoreCase = true) == true
             if (dialogueAlreadySent) {
@@ -2949,6 +3123,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     backgroundSwarmDigest = buildBackgroundSwarmDigest(),
                     visualAwarenessDigest = cameraAwarenessManager.state.value.formatForPrompt(),
                     recentActionEffectsDigest = recentEffectsDigest(),
+                    networkingDigest = networkingManager.buildPromptDigest(),
                 )
                 val result = agentRuntime.runTurn(
                     request = AgentTurnRequest(
@@ -3061,6 +3236,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     val ttsCategory = when (turn.origin) {
                         TurnOrigin.USER -> TtsCategory.USER_DIRECT_REPLY
+                        TurnOrigin.NETWORKING_PRIORITY -> TtsCategory.CRITICAL_USER_NOTIFICATION
                         TurnOrigin.AGENT -> {
                             val r = director.reply
                             val looksCritical = r.contains("urgente", ignoreCase = true) ||
@@ -3498,6 +3674,8 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 poses = store.readLearnedPoses().values.toList(),
                 learnedTraits = store.readLearnedTraits(),
                 notificationRules = store.readNotificationRules(),
+                documentRules = store.readDocumentRules(),
+                analyzedDocuments = store.readAnalyzedDocuments(),
             )
         }
         refreshMemoryDocs()
@@ -3866,6 +4044,955 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     browserController.handleEmailAction("read", emailId = item.id)
                 }
             }
+            NotificationActionKind.SHARE_DOCUMENT -> {
+                _uiState.update { it.copy(notificationBridgeOpen = false, documentsSheetOpen = true) }
+                refreshInternalRecords()
+                showToast("Comparte el adjunto a MUR o elígelo con \"Elegir archivo\" para que te lo explique.", 3800L)
+            }
+        }
+    }
+
+    // --- Shared Documents & Per-Source Permission Memory ---
+
+    fun setDocumentsSheetOpen(open: Boolean) {
+        if (open) refreshInternalRecords()
+        _uiState.update { it.copy(documentsSheetOpen = open, documentErrorMessage = null) }
+    }
+
+    fun clearDocumentError() {
+        _uiState.update { it.copy(documentErrorMessage = null) }
+    }
+
+    fun onDocumentPickedFromPicker(uri: android.net.Uri) {
+        val doc = SharedDocumentInbox.enqueueFromPicker(getApplication(), uri)
+        if (doc == null) {
+            showToast("Por seguridad, solo se aceptan documentos externos válidos.", 3500L)
+            return
+        }
+        _uiState.update { it.copy(documentsSheetOpen = true, documentErrorMessage = null) }
+    }
+
+    private fun handleNewlySharedDocuments(newDocs: List<PendingSharedDocument>) {
+        val docRules = store.readDocumentRules()
+        val ignoredNotifTargets = store.readNotificationRules()
+            .filter { it.policy == NotificationRulePolicy.IGNORE }
+            .map { it.target }
+
+        var shouldOpenSheet = false
+        for (doc in newDocs) {
+            val eval = DocumentAccessEngine.evaluate(doc, docRules, ignoredNotifTargets)
+            when (eval.policy) {
+                DocumentAccessPolicy.DENY_ALWAYS -> {
+                    // STRICT PRIVACY: never open contentResolver stream when denied.
+                    SharedDocumentInbox.remove(doc.id)
+                    val target = eval.matchedRule?.target ?: doc.effectiveRuleTarget
+                    store.recordDocumentDecision(target = target, accepted = false, rememberAlways = false)
+                    refreshInternalRecords()
+                    showToast("Bloqueé \"${doc.displayName}\" (${eval.reasonEs})", 4500L)
+                }
+                DocumentAccessPolicy.ALLOW_ALWAYS -> {
+                    shouldOpenSheet = true
+                    _uiState.update { it.copy(documentsSheetOpen = true, documentErrorMessage = null) }
+                    approvePendingDocument(doc, rememberAlways = false, autoTriggeredByRule = true)
+                }
+                DocumentAccessPolicy.ASK_FIRST -> {
+                    shouldOpenSheet = true
+                    val origin = doc.effectiveRuleTarget
+                    val askText = "Recibí \"${doc.displayName}\" desde $origin. Aún no lo he abierto. ¿Quieres que lo lea y te explique los puntos importantes?"
+                    _uiState.update { st ->
+                        st.copy(
+                            documentsSheetOpen = true,
+                            documentErrorMessage = null,
+                            history = (st.history + ChatMessage(role = "assistant", content = askText)).takeLast(16),
+                        )
+                    }
+                    if (appInForeground && canSpeakTts(TtsCategory.USER_NOTIFICATION)) {
+                        speakReply(
+                            text = askText,
+                            emotion = Emotion.NEUTRAL,
+                            gestures = listOf(com.example.domain.GestureSpec(word = "documento", name = "side", intensity = 0.65f)),
+                        )
+                    }
+                }
+            }
+        }
+        if (shouldOpenSheet) refreshInternalRecords()
+    }
+
+    fun approvePendingDocument(
+        doc: PendingSharedDocument,
+        rememberAlways: Boolean,
+        ruleTargetOverride: String? = null,
+        autoTriggeredByRule: Boolean = false,
+    ) {
+        val target = ruleTargetOverride?.trim().orEmpty().ifBlank { doc.effectiveRuleTarget }
+        if (!autoTriggeredByRule) {
+            store.recordDocumentDecision(target = target, accepted = true, rememberAlways = rememberAlways)
+            refreshInternalRecords()
+        } else {
+            store.recordDocumentDecision(target = target, accepted = true, rememberAlways = false)
+            refreshInternalRecords()
+        }
+        if (_uiState.value.analyzingDocumentId != null) {
+            showToast("Espera un momento, estoy leyendo otro documento.", 2800L)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                analyzingDocumentId = doc.id,
+                documentErrorMessage = null,
+                currentStep = "Leyendo ${doc.displayName}…",
+                status = PresenceStatus.THINKING,
+            )
+        }
+        viewModelScope.launch {
+            val extracted = DocumentTextExtractor.extractApprovedDocument(getApplication(), doc)
+            val payload = extracted.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        analyzingDocumentId = null,
+                        documentErrorMessage = err.message ?: "No pude leer este archivo.",
+                        currentStep = "",
+                        status = PresenceStatus.IDLE,
+                    )
+                }
+                return@launch
+            }
+
+            val preferredModel = _uiState.value.geminiConfig.selectedModel
+            val analysis = DocumentAnalyzer.analyze(doc, payload, preferredModel)
+            analysis.fold(
+                onSuccess = { record ->
+                    store.saveAnalyzedDocument(record)
+                    SharedDocumentInbox.remove(doc.id)
+                    refreshInternalRecords()
+                    val replyText = buildString {
+                        appendLine("Ya revisé **${record.displayName}**.")
+                        appendLine(record.summary)
+                        if (record.keyPoints.isNotEmpty()) {
+                            appendLine("\nPuntos clave:")
+                            record.keyPoints.forEach { appendLine("• $it") }
+                        }
+                        if (rememberAlways) {
+                            appendLine("\nMemoricé que puedo leer documentos y correos de $target.")
+                        }
+                    }.trim()
+                    _uiState.update { st ->
+                        st.copy(
+                            analyzingDocumentId = null,
+                            currentStep = "",
+                            status = PresenceStatus.IDLE,
+                            history = (st.history + ChatMessage(role = "assistant", content = replyText)).takeLast(16),
+                        )
+                    }
+                    if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+                        speakReply(
+                            text = record.toBriefSpeech(),
+                            emotion = Emotion.HAPPY,
+                            gestures = listOf(com.example.domain.GestureSpec(word = "listo", name = "open", intensity = 0.7f)),
+                        )
+                    } else {
+                        showToast("Resumen listo para ${record.displayName}.", 3200L)
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            analyzingDocumentId = null,
+                            documentErrorMessage = "Error al analizar el documento: ${err.message ?: "intenta de nuevo."}",
+                            currentStep = "",
+                            status = PresenceStatus.IDLE,
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun denyPendingDocument(
+        doc: PendingSharedDocument,
+        rememberNever: Boolean,
+        ruleTargetOverride: String? = null,
+    ) {
+        // STRICT PRIVACY: remove pending metadata without ever calling contentResolver.openInputStream.
+        SharedDocumentInbox.remove(doc.id)
+        val target = ruleTargetOverride?.trim().orEmpty().ifBlank { doc.effectiveRuleTarget }
+        store.recordDocumentDecision(target = target, accepted = false, rememberAlways = rememberNever)
+        refreshInternalRecords()
+        val msg = if (rememberNever) {
+            "No toqué \"${doc.displayName}\" y memoricé no leer documentos ni correos de $target."
+        } else {
+            "Entendido, no abrí ni toqué \"${doc.displayName}\"."
+        }
+        _uiState.update { st ->
+            st.copy(
+                documentErrorMessage = null,
+                history = (st.history + ChatMessage(role = "assistant", content = msg)).takeLast(16),
+            )
+        }
+        showToast(msg, 3800L)
+        if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            speakReply(
+                text = msg,
+                emotion = Emotion.NEUTRAL,
+                gestures = listOf(com.example.domain.GestureSpec(word = "entendido", name = "ok", intensity = 0.65f)),
+            )
+        }
+    }
+
+    fun setDocumentAccessRule(target: String, policy: DocumentAccessPolicy) {
+        val clean = target.trim()
+        if (clean.isBlank()) return
+        val saved = store.upsertDocumentRule(clean, policy, syncNotificationRule = true)
+        // Also drop any pending documents matching a newly blocked rule without reading them.
+        if (policy == DocumentAccessPolicy.DENY_ALWAYS) {
+            SharedDocumentInbox.pending.value
+                .filter { doc ->
+                    DocumentAccessEngine.matchesTarget(
+                        ruleTarget = saved.target,
+                        senderHint = doc.senderHint,
+                        subjectHint = doc.subjectHint,
+                        sourceApp = doc.sourceApp,
+                        sourcePackage = doc.sourcePackage,
+                    )
+                }
+                .forEach { SharedDocumentInbox.remove(it.id) }
+        }
+        refreshInternalRecords()
+        showToast("Regla guardada: ${saved.target} → ${saved.policy.labelEs}.", 3000L)
+    }
+
+    fun deleteDocumentRule(ruleId: String) {
+        store.deleteDocumentRule(ruleId)
+        refreshInternalRecords()
+    }
+
+    fun deleteAnalyzedDocument(recordId: String) {
+        store.deleteAnalyzedDocument(recordId)
+        refreshInternalRecords()
+    }
+
+    fun presentAnalyzedDocument(record: AnalyzedDocumentRecord) {
+        _uiState.update { it.copy(documentsSheetOpen = false, panelOpen = false) }
+        handlePresentationRequest(
+            PresentationRequest(
+                active = true,
+                title = record.displayName,
+                content = record.toMarkdownPresentation(),
+            ),
+        )
+    }
+
+    fun askAboutAnalyzedDocument(record: AnalyzedDocumentRecord) {
+        _uiState.update { it.copy(documentsSheetOpen = false, panelOpen = false) }
+        val contextPrompt = "Sobre el documento que ya analizaste llamado \"${record.displayName}\" " +
+            "(resumen: ${record.summary.take(300)}; puntos clave: ${record.keyPoints.take(4).joinToString("; ")}): " +
+            "quiero hacerte una pregunta o revisar algo en detalle."
+        _uiState.update { st ->
+            st.copy(
+                inputText = "Sobre \"${record.displayName}\": ",
+                history = (st.history + ChatMessage(role = "assistant", content = "Claro, ¿qué quieres saber de \"${record.displayName}\"?")).takeLast(16),
+            )
+        }
+        showToast("Listo para conversar sobre \"${record.displayName}\".", 2800L)
+        if (contextPrompt.isNotBlank() && canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            speakReply(
+                text = "Claro, pregúntame lo que necesites sobre ${record.displayName}.",
+                emotion = Emotion.HAPPY,
+                gestures = listOf(com.example.domain.GestureSpec(word = "claro", name = "open", intensity = 0.6f)),
+            )
+        }
+    }
+
+    fun readAnalyzedDocumentAloud(record: AnalyzedDocumentRecord) {
+        if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            interruptSpeech()
+            speakReply(
+                text = record.toBriefSpeech(),
+                emotion = Emotion.NEUTRAL,
+                gestures = listOf(com.example.domain.GestureSpec(word = "documento", name = "side", intensity = 0.65f)),
+            )
+        } else {
+            showToast(record.summary, 4000L)
+        }
+    }
+
+    private fun handleDocumentCommandIntents(
+        userText: String,
+        intents: List<DocumentAccessEngine.DocumentCommandIntent>,
+        activePendingDoc: PendingSharedDocument?,
+    ) {
+        interruptSpeech()
+        cancelActiveTurnForUser()
+
+        val confirmations = mutableListOf<String>()
+        var handledPending = false
+
+        for (intent in intents) {
+            when (intent) {
+                is DocumentAccessEngine.DocumentCommandIntent.SetPolicy -> {
+                    val saved = store.upsertDocumentRule(
+                        target = intent.target,
+                        policy = intent.policy,
+                        syncNotificationRule = true,
+                    )
+                    if (intent.policy == DocumentAccessPolicy.DENY_ALWAYS) {
+                        SharedDocumentInbox.pending.value
+                            .filter { doc ->
+                                DocumentAccessEngine.matchesTarget(
+                                    ruleTarget = saved.target,
+                                    senderHint = doc.senderHint,
+                                    subjectHint = doc.subjectHint,
+                                    sourceApp = doc.sourceApp,
+                                    sourcePackage = doc.sourcePackage,
+                                )
+                            }
+                            .forEach { SharedDocumentInbox.remove(it.id) }
+                    }
+                    confirmations += when (intent.policy) {
+                        DocumentAccessPolicy.ALLOW_ALWAYS -> "sí leeré correos y documentos de ${saved.target}"
+                        DocumentAccessPolicy.DENY_ALWAYS -> "no abriré ni leeré correos ni documentos de ${saved.target}"
+                        DocumentAccessPolicy.ASK_FIRST -> "preguntaré antes de abrir documentos de ${saved.target}"
+                    }
+                }
+                is DocumentAccessEngine.DocumentCommandIntent.RemoveRule -> {
+                    val removed = store.removeDocumentRuleByTarget(intent.target)
+                    confirmations += if (removed) {
+                        "volveré a preguntarte antes de abrir documentos de ${intent.target}"
+                    } else {
+                        "no tenía una regla guardada para ${intent.target}"
+                    }
+                }
+                is DocumentAccessEngine.DocumentCommandIntent.ApprovePending -> {
+                    if (activePendingDoc != null) {
+                        handledPending = true
+                        approvePendingDocument(activePendingDoc, rememberAlways = intent.always)
+                    }
+                }
+                is DocumentAccessEngine.DocumentCommandIntent.DenyPending -> {
+                    if (activePendingDoc != null) {
+                        handledPending = true
+                        denyPendingDocument(activePendingDoc, rememberNever = intent.always)
+                    }
+                }
+            }
+        }
+
+        if (handledPending && confirmations.isEmpty()) {
+            _uiState.update { st ->
+                st.copy(
+                    inputText = "",
+                    history = (st.history + ChatMessage(role = "user", content = userText)).takeLast(16),
+                )
+            }
+            return
+        }
+
+        val replyText = if (confirmations.isNotEmpty()) {
+            "Entendido y memorizado: ${confirmations.joinToString(", y ")}."
+        } else {
+            "Entendido."
+        }
+        _uiState.update { st ->
+            st.copy(
+                inputText = "",
+                history = (st.history +
+                    ChatMessage(role = "user", content = userText) +
+                    ChatMessage(role = "assistant", content = replyText)
+                ).takeLast(16),
+            )
+        }
+        refreshInternalRecords()
+        triggerHeadAction("asentir")
+        if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            speakReply(
+                text = replyText,
+                emotion = Emotion.NEUTRAL,
+                gestures = listOf(com.example.domain.GestureSpec(word = "entendido", name = "ok", intensity = 0.7f)),
+            )
+        } else {
+            showToast(replyText, 3500L)
+        }
+    }
+
+    // --- Networking prioritario entre usuarios ---
+
+    private fun isUserPresentForNetworkingNow(): Boolean =
+        networkingManager.detectPresenceTrigger(
+            snapshot = sensorHub.snapshot.value,
+            appInForeground = appInForeground,
+        ) != null
+
+    private fun handleDeliveredNetworkingAlert(
+        alert: DeferredPresenceAlert,
+        deliveredImmediately: Boolean,
+    ) {
+        val prefix = if (deliveredImmediately) "" else "[Programado · detecté tu presencia] "
+        val fullText = prefix + alert.spokenText
+        _uiState.update { st ->
+            st.copy(
+                history = (st.history + ChatMessage(role = "assistant", content = fullText)).takeLast(16),
+                subtitleText = SubtitleCueEngine.tailWindow(alert.spokenText, 78),
+                subtitleInterim = false,
+                networkingSheetOpen = if (appInForeground && alert.kind == DeferredAlertKind.INCOMING_CONTACT_AUTH) {
+                    true
+                } else {
+                    st.networkingSheetOpen
+                },
+            )
+        }
+        val category = if (alert.kind == DeferredAlertKind.INCOMING_CONTACT_AUTH ||
+            alert.kind == DeferredAlertKind.CONTACT_RESULT_GRANTED
+        ) {
+            TtsCategory.CRITICAL_USER_NOTIFICATION
+        } else {
+            TtsCategory.USER_NOTIFICATION
+        }
+        if (canSpeakTts(category)) {
+            speakReply(
+                text = alert.spokenText,
+                emotion = if (alert.kind == DeferredAlertKind.CONTACT_RESULT_GRANTED) Emotion.HAPPY else Emotion.NEUTRAL,
+                gestures = listOf(com.example.domain.GestureSpec(word = "atención", name = "wave", intensity = 0.8f)),
+            )
+        }
+        if (!appInForeground) {
+            postSystemNotification(CHANNEL_TASKS, "Networking prioritario MUR", alert.summaryTitle, fullText)
+        } else {
+            showToast(alert.summaryTitle, 5000L)
+        }
+    }
+
+    private fun replyNetworkingDirect(userText: String, replyText: String, emotion: Emotion = Emotion.NEUTRAL) {
+        _uiState.update { st ->
+            st.copy(
+                inputText = "",
+                history = (st.history +
+                    ChatMessage(role = "user", content = userText) +
+                    ChatMessage(role = "assistant", content = replyText)
+                ).takeLast(16),
+                subtitleText = SubtitleCueEngine.tailWindow(replyText, 78),
+                subtitleInterim = false,
+                status = PresenceStatus.IDLE,
+            )
+        }
+        if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            speakReply(
+                text = replyText,
+                emotion = emotion,
+                gestures = listOf(com.example.domain.GestureSpec(word = "entendido", name = "ok", intensity = 0.7f)),
+            )
+        } else {
+            showToast(replyText, 4000L)
+        }
+    }
+
+    private fun handleVoiceNetworkingIntent(
+        rawUserText: String,
+        intent: UserNetworkingMatcher.VoiceNetworkingIntent,
+    ) {
+        interruptSpeech()
+        cancelActiveTurnForUser()
+        when (intent) {
+            is UserNetworkingMatcher.VoiceNetworkingIntent.AuthorizeContactShare -> {
+                viewModelScope.launch {
+                    val result = networkingManager.authorizeIncomingContact(intent.requestId)
+                    result.onSuccess { contact ->
+                        replyNetworkingDirect(
+                            rawUserText,
+                            "Autorizado. Acabo de enviar tu contacto (${contact.formattedForUser()}) al MUR solicitante.",
+                            Emotion.HAPPY,
+                        )
+                    }.onFailure { err ->
+                        replyNetworkingDirect(
+                            rawUserText,
+                            err.message ?: "No pude enviar tu contacto ahora. Verifica tu perfil privado y la conexión.",
+                            Emotion.NEUTRAL,
+                        )
+                    }
+                }
+            }
+
+            is UserNetworkingMatcher.VoiceNetworkingIntent.DeclineContactShare -> {
+                val updated = networkingManager.beginDeclineIncomingContact(intent.requestId)
+                val who = updated?.requesterUserName ?: "el solicitante"
+                replyNetworkingDirect(
+                    rawUserText,
+                    "Entendido, no compartiré tus datos con $who. ¿Qué motivo o razón quieres que le indique?",
+                    Emotion.NEUTRAL,
+                )
+            }
+
+            is UserNetworkingMatcher.VoiceNetworkingIntent.ProvideDeclineReason -> {
+                viewModelScope.launch {
+                    networkingManager.finalizeDeclineIncomingContact(intent.requestId, intent.reason)
+                    replyNetworkingDirect(
+                        rawUserText,
+                        "Listo, le respondí con tu negativa y el motivo: \"${intent.reason}\".",
+                        Emotion.NEUTRAL,
+                    )
+                }
+            }
+
+            is UserNetworkingMatcher.VoiceNetworkingIntent.AcceptCandidate -> {
+                viewModelScope.launch {
+                    val sent = networkingManager.requestCandidateContact(intent.requestId, intent.candidatePeerId)
+                    val msg = if (sent) {
+                        "Perfecto, le envié una solicitud prioritaria al MUR de ese candidato para que le pida autorización a viva voz a su usuario."
+                    } else {
+                        "Intenté solicitar el contacto, pero ese MUR no responde en línea en este momento."
+                    }
+                    replyNetworkingDirect(rawUserText, msg, if (sent) Emotion.HAPPY else Emotion.NEUTRAL)
+                }
+            }
+
+            is UserNetworkingMatcher.VoiceNetworkingIntent.DeclineCandidate -> {
+                networkingManager.declineCandidate(intent.requestId, intent.candidatePeerId, intent.reason)
+                val msg = if (intent.reason.isBlank()) {
+                    "Descarté ese candidato. Si quieres, dime el motivo para tenerlo en cuenta en futuras búsquedas."
+                } else {
+                    "Descarté ese candidato y anoté el motivo: \"${intent.reason}\"."
+                }
+                replyNetworkingDirect(rawUserText, msg, Emotion.NEUTRAL)
+            }
+
+            is UserNetworkingMatcher.VoiceNetworkingIntent.SearchService -> {
+                viewModelScope.launch {
+                    val req = networkingManager.startSearch(
+                        query = intent.query,
+                        source = "user_request",
+                        urgency = "high",
+                    )
+                    val msg = if (req.candidates.isNotEmpty()) {
+                        val first = req.candidates.first()
+                        "Consultando tu círculo con prioridad para \"${intent.query}\". Ya tengo un candidato: ${first.userPublicName}" +
+                            "${if (first.headline.isNotBlank()) " (${first.headline})" else ""}. ¿Quieres que solicite su contacto?"
+                    } else {
+                        "Ya lancé una búsqueda prioritaria en tu círculo para \"${intent.query}\". Apenas responda un MUR compatible te aviso."
+                    }
+                    replyNetworkingDirect(rawUserText, msg, Emotion.NEUTRAL)
+                }
+            }
+        }
+    }
+
+    fun setNetworkingSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(networkingSheetOpen = open) }
+        if (open) {
+            viewModelScope.launch { scanHistoryForProfileInternal() }
+        }
+    }
+
+    fun saveUserPublicProfile(profile: UserPublicNetworkingProfile, announceToCircle: Boolean = true) {
+        viewModelScope.launch {
+            val sent = networkingManager.saveLocalPublicProfile(profile, announceToCircle = announceToCircle)
+            val msg = if (announceToCircle && profile.discoverableInCircle) {
+                "Perfil público guardado y anunciado a $sent MUR(s) en línea."
+            } else {
+                "Perfil público guardado localmente."
+            }
+            showToast(msg, 3500L)
+        }
+    }
+
+    fun saveUserPrivateContact(contact: UserPrivateContactInfo) {
+        networkingManager.saveLocalPrivateContact(contact)
+        showToast("Contacto privado guardado solo en tu dispositivo.", 3200L)
+    }
+
+    fun startNetworkingSearch(query: String, source: String = "user_request") {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val req = networkingManager.startSearch(clean, source = source, urgency = "high")
+            if (req.candidates.isEmpty()) {
+                showToast("Búsqueda prioritaria enviada al círculo para \"$clean\".", 3600L)
+            }
+        }
+    }
+
+    fun requestCandidateContact(requestId: String, candidatePeerId: String) {
+        viewModelScope.launch {
+            val sent = networkingManager.requestCandidateContact(requestId, candidatePeerId)
+            showToast(
+                if (sent) "Solicitud prioritaria de contacto enviada." else "No pude contactar a ese MUR ahora.",
+                3500L,
+            )
+        }
+    }
+
+    fun declineNetworkingCandidate(requestId: String, candidatePeerId: String, reason: String = "") {
+        networkingManager.declineCandidate(requestId, candidatePeerId, reason)
+        showToast("Candidato descartado.", 2500L)
+    }
+
+    fun authorizeIncomingContact(requestId: String) {
+        viewModelScope.launch {
+            val res = networkingManager.authorizeIncomingContact(requestId)
+            res.onSuccess {
+                showToast("Contacto autorizado y enviado con prioridad.", 3600L)
+            }.onFailure { err ->
+                showToast(err.message ?: "Error al compartir contacto.", 4000L)
+            }
+        }
+    }
+
+    fun beginDeclineIncomingContact(requestId: String) {
+        networkingManager.beginDeclineIncomingContact(requestId)
+        val msg = "Entendido. Indica brevemente el motivo para responder al otro usuario."
+        if (canSpeakTts(TtsCategory.USER_DIRECT_REPLY)) {
+            speakReply(
+                text = msg,
+                emotion = Emotion.NEUTRAL,
+                gestures = listOf(com.example.domain.GestureSpec(word = "motivo", name = "side", intensity = 0.6f)),
+            )
+        }
+    }
+
+    fun finalizeDeclineIncomingContact(requestId: String, reason: String) {
+        viewModelScope.launch {
+            networkingManager.finalizeDeclineIncomingContact(requestId, reason)
+            showToast("Respuesta de rechazo enviada con tu motivo.", 3400L)
+        }
+    }
+
+    fun removeUserContact(contactId: String) {
+        networkingManager.removeUserContact(contactId)
+        showToast("Contacto eliminado de tu agenda personal (no afecta al Enjambre de MURs).", 3400L)
+    }
+
+    // --- Perfil progresivo construido por MUR ---
+
+    private fun isDeviceChargingNow(): Boolean {
+        val statusIntent = getApplication<Application>().registerReceiver(
+            null,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        ) ?: return false
+        val plugged = statusIntent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        return plugged == BatteryManager.BATTERY_PLUGGED_AC ||
+            plugged == BatteryManager.BATTERY_PLUGGED_USB ||
+            plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
+    }
+
+    private fun readProfileSeedAnchors(): Triple<String, String, String> {
+        val traits = runCatching { store.readLearnedTraits() }.getOrDefault(emptyList())
+        val userDoc = runCatching { store.memoryDocs.digest(MemoryDocKind.USER, maxLines = 25) }.getOrDefault("")
+        val memLines = runCatching { store.readMemoryLines(25) }.getOrDefault(emptyList())
+        val combined = listOf(userDoc, memLines.joinToString("\n"), traits.joinToString("\n") { it.detail }).joinToString("\n")
+        val extracted = ProgressiveProfileBuilder.extractFromText(
+            rawText = combined,
+            source = ProfileEvidenceSource.MEMORY_DOC,
+        )
+        val nameFallback = extracted.firstOrNull { it.field == com.example.capabilities.networking.ProfileFieldKind.NAME }?.value.orEmpty()
+        val roleFallback = extracted.firstOrNull { it.field == com.example.capabilities.networking.ProfileFieldKind.HEADLINE }?.value.orEmpty()
+        val zoneFallback = extracted.firstOrNull { it.field == com.example.capabilities.networking.ProfileFieldKind.ZONE }?.value.orEmpty()
+        return Triple(nameFallback, roleFallback, zoneFallback)
+    }
+
+    private fun scanHistoryForProfileInternal(): Int {
+        val userDoc = runCatching { store.memoryDocs.digest(MemoryDocKind.USER, maxLines = 40) }.getOrDefault("")
+        val memLines = runCatching { store.readMemoryLines(30) }.getOrDefault(emptyList()).joinToString("\n")
+        val traits = runCatching { store.readLearnedTraits().map { "${it.subject}: ${it.detail}" } }.getOrDefault(emptyList())
+        val added = networkingManager.ingestMemoryAndTraits(
+            userDocText = listOf(userDoc, memLines).filter { it.isNotBlank() }.joinToString("\n"),
+            traitDetails = traits,
+        )
+        return added.size
+    }
+
+    fun scanHistoryForProfileNow() {
+        viewModelScope.launch {
+            val count = scanHistoryForProfileInternal()
+            showToast(
+                if (count > 0) "Encontré $count dato(s) real(es) en tu historial para revisar."
+                else "No hay nuevos datos laborales en tu historial todavía.",
+                3400L,
+            )
+        }
+    }
+
+    fun approveProfileSuggestion(suggestionId: String) {
+        viewModelScope.launch {
+            val updated = networkingManager.applyProfileSuggestion(suggestionId, announceIfVisible = true)
+            if (updated != null) {
+                showToast("Dato incorporado a tu perfil público laboral.", 3000L)
+            }
+        }
+    }
+
+    fun approveLocalProfileSuggestions() {
+        viewModelScope.launch {
+            val count = networkingManager.approveLocalSuggestions(announceIfVisible = true)
+            showToast(
+                if (count > 0) "$count dato(s) de tu historial incorporados al perfil."
+                else "No hay sugerencias locales pendientes.",
+                3200L,
+            )
+        }
+    }
+
+    fun rejectProfileSuggestion(suggestionId: String, blockDomain: Boolean = false) {
+        networkingManager.rejectProfileSuggestion(suggestionId, blockDomain = blockDomain)
+        showToast(
+            if (blockDomain) "Descartado y dominio bloqueado para evitar homónimos."
+            else "Sugerencia descartada.",
+            3000L,
+        )
+    }
+
+    fun updateProfileResearchSettings(transform: (ProfileResearchSettings) -> ProfileResearchSettings) {
+        networkingManager.updateResearchSettings(transform)
+    }
+
+    fun runProfileWebResearchNow() {
+        if (networkingManager.state.value.isResearchingProfile) return
+        viewModelScope.launch {
+            executeProfileWebResearch(isManual = true)
+        }
+    }
+
+    private fun maybeRunIdleProfileWebResearch(snapshot: StudioEnvironmentSnapshot) {
+        val st = networkingManager.state.value
+        if (st.isResearchingProfile) return
+        val (nameFallback, roleFallback, zoneFallback) = readProfileSeedAnchors()
+        val (eligible, _) = ProgressiveProfileBuilder.canRunIdleWebResearch(
+            settings = st.researchSettings,
+            profile = st.localPublicProfile,
+            snapshot = snapshot,
+            isCharging = isDeviceChargingNow(),
+            appInForeground = appInForeground,
+            nowMs = System.currentTimeMillis(),
+            knownNameFallback = nameFallback,
+            knownRoleFallback = roleFallback,
+            knownZoneFallback = zoneFallback,
+        )
+        if (!eligible) return
+        viewModelScope.launch {
+            executeProfileWebResearch(isManual = false)
+        }
+    }
+
+    private suspend fun executeProfileWebResearch(isManual: Boolean) {
+        val st = networkingManager.state.value
+        val (nameFallback, roleFallback, zoneFallback) = readProfileSeedAnchors()
+        val safeQuery = ProgressiveProfileBuilder.buildSafeResearchQuery(
+            profile = st.localPublicProfile,
+            knownNameFallback = nameFallback,
+            knownRoleFallback = roleFallback,
+            knownZoneFallback = zoneFallback,
+        )
+        if (safeQuery == null) {
+            val msg = "Necesito tu nombre público y al menos un dato laboral o ciudad para buscar sin homónimos."
+            networkingManager.recordWebResearchOutcome("", msg, emptyList())
+            if (isManual) showToast(msg, 4200L)
+            return
+        }
+        val apiKey = _uiState.value.geminiConfig.apiKey.trim()
+        if (apiKey.isBlank()) {
+            val msg = "Configura una clave de Gemini para usar investigación web grounded."
+            networkingManager.recordWebResearchOutcome(safeQuery, msg, emptyList())
+            if (isManual) showToast(msg, 4000L)
+            return
+        }
+
+        networkingManager.setResearchingProfile(true)
+        try {
+            val client = com.example.data.GeminiRestClient()
+            val outcome = kotlinx.coroutines.withTimeout(22_000L) {
+                client.groundedSearch(
+                    apiKey = apiKey,
+                    query = safeQuery,
+                    modelId = com.example.domain.GeminiApiConfig.FALLBACK_GEMINI_MODEL,
+                    includeUrlContext = false,
+                )
+            }
+            val webSources = outcome.sources.map { s ->
+                WebFindingSource(title = s.title, uri = s.uri, domain = s.domain)
+            }
+            val findings = ProgressiveProfileBuilder.parseWebFindings(
+                answerText = outcome.answer,
+                sources = webSources,
+                profile = st.localPublicProfile,
+                existingSuggestions = st.profileSuggestions,
+                blockedDomains = st.researchSettings.blockedDomains,
+                knownNameFallback = nameFallback,
+                knownRoleFallback = roleFallback,
+                knownZoneFallback = zoneFallback,
+            )
+            val status = if (findings.isNotEmpty()) {
+                "Encontré ${findings.size} dato(s) verificable(s) con ≥2 señales coincidentes."
+            } else {
+                "Sin coincidencias seguras (se descartaron posibles homónimos o sin fuente clara)."
+            }
+            networkingManager.recordWebResearchOutcome(safeQuery, status, findings)
+            if (isManual) {
+                showToast(status, 4200L)
+            } else if (findings.isNotEmpty()) {
+                postSystemNotification(
+                    CHANNEL_TASKS,
+                    "Perfil profesional MUR",
+                    "Revisar ${findings.size} dato(s) encontrados",
+                    "Mientras el móvil cargaba encontré información pública que coincide con tu perfil. Ábrelo en Networking → Mi perfil para aprobar o descartar.",
+                )
+            }
+        } catch (e: Exception) {
+            val errMsg = "No pude completar la investigación ahora (${e.message?.take(60) ?: "error de red"})."
+            networkingManager.recordWebResearchOutcome(safeQuery, errMsg, emptyList())
+            if (isManual) showToast(errMsg, 3800L)
+        }
+    }
+
+    fun dismissNetworkingRequest(requestId: String) {
+        networkingManager.dismissRequest(requestId)
+    }
+
+    fun deliverDeferredNetworkingNow() {
+        networkingManager.onPresenceUpdated(
+            snapshot = sensorHub.snapshot.value,
+            appInForeground = true,
+        )
+    }
+
+    private suspend fun executeCircleBoardTool(
+        action: String,
+        kindRaw: String,
+        title: String,
+        details: String,
+    ): String {
+        val onlineNow = swarmHub.onlineApprovedPeerCount()
+        return when (action.lowercase().trim()) {
+            "publish_from_profile" -> {
+                val res = networkingManager.publishJobSearchFromProfile()
+                if (res == null) {
+                    "No publiqué nada en el Tablón del círculo porque el perfil público laboral aún no tiene rol, servicios ni habilidades configuradas. " +
+                        "Dile al usuario qué falta o usa `web_search` SOLO si quieres buscar en internet (aclarando que no es el círculo)."
+                } else {
+                    res.factualReportEs() + " (MURs aprobados conectados ahora: $onlineNow)."
+                }
+            }
+            "publish" -> {
+                val kind = runCatching { BulletinKind.valueOf(kindRaw.uppercase().trim()) }
+                    .getOrDefault(BulletinKind.SEEKING_WORK)
+                val cleanTitle = title.trim().ifBlank { kind.labelEs }
+                val res = networkingManager.publishBulletinPost(
+                    kind = kind,
+                    title = cleanTitle,
+                    summary = details.trim(),
+                )
+                res.factualReportEs() + " (MURs aprobados conectados ahora: $onlineNow)."
+            }
+            "sync" -> {
+                val sentPeers = networkingManager.syncBoardWithAllPeers()
+                "Sincronización del Tablón completada: enviado a $sentPeers MUR(s) en línea (MURs aprobados conectados ahora: $onlineNow)."
+            }
+            "search_circle" -> {
+                val query = title.trim().ifBlank { details.trim() }
+                if (query.isBlank()) {
+                    "Indica qué servicio o perfil quieres buscar en el círculo de MURs."
+                } else {
+                    val req = networkingManager.startSearch(query = query, source = "user_request", urgency = "high")
+                    if (req.candidates.isNotEmpty()) {
+                        "Búsqueda prioritaria en el círculo para \"$query\" (MURs en línea ahora: $onlineNow). " +
+                            "Candidatos en memoria: ${req.candidates.joinToString { "${it.userPublicName} (${it.headline})" }}."
+                    } else {
+                        "Búsqueda prioritaria enviada al círculo para \"$query\" (MURs aprobados en línea ahora: $onlineNow). " +
+                            if (onlineNow == 0) "No hay otros MURs conectados en este momento; no prometas respuestas inmediatas."
+                            else "Esperando respuesta de compatibilidad."
+                    }
+                }
+            }
+            else -> {
+                val st = networkingManager.state.value
+                val active = st.bulletinPosts.filterNot { it.isExpired() }
+                buildString {
+                    appendLine("Estado real del Tablón público del círculo (MURs aprobados en línea ahora: $onlineNow):")
+                    if (active.isEmpty()) {
+                        appendLine("- Sin anuncios activos en el Tablón.")
+                    } else {
+                        active.take(10).forEach { p ->
+                            val who = if (p.isMine) "MÍO" else "vía ${p.authorMurName} (${p.authorPublicName})"
+                            appendLine("- [${p.kind.labelEs}] ${p.title} · $who · enviado a ${p.deliveredToPeers} MUR(s) · vence en ${p.remainingDays()} d · ${p.matchedByPeerCount} coincidencia(s)")
+                        }
+                    }
+                    if (st.boardReplies.isNotEmpty()) {
+                        appendLine("Coincidencias recientes:")
+                        st.boardReplies.take(5).forEach { r ->
+                            appendLine("- ${r.fromPublicName} (vía ${r.fromMurName}): ${r.message}")
+                        }
+                    }
+                }.trim()
+            }
+        }
+    }
+
+    fun publishBulletinPost(
+        kind: BulletinKind,
+        title: String,
+        summary: String,
+    ) {
+        if (title.isBlank()) {
+            showToast("Escribe un título breve para el anuncio.", 3000L)
+            return
+        }
+        viewModelScope.launch {
+            val res = networkingManager.publishBulletinPost(
+                kind = kind,
+                title = title,
+                summary = summary,
+            )
+            showToast(res.factualReportEs(), 5500L)
+        }
+    }
+
+    fun publishJobSearchFromProfile() {
+        viewModelScope.launch {
+            val res = networkingManager.publishJobSearchFromProfile()
+            if (res == null) {
+                showToast("Completa primero al menos tu rol, servicio o habilidad en Mi perfil.", 4200L)
+            } else {
+                showToast(res.factualReportEs(), 5500L)
+            }
+        }
+    }
+
+    fun syncBulletinBoardNow() {
+        viewModelScope.launch {
+            val sent = networkingManager.syncBoardWithAllPeers()
+            val online = swarmHub.onlineApprovedPeerCount()
+            val msg = if (sent > 0) {
+                "Tablón sincronizado con $sent MUR(s) en línea."
+            } else {
+                "No hay otros MUR(s) en línea ($online conectado(s)). Se sincronizará apenas se conecten."
+            }
+            showToast(msg, 4000L)
+        }
+    }
+
+    fun removeBulletinPost(postId: String) {
+        networkingManager.removeBulletinPost(postId)
+        showToast("Anuncio eliminado del Tablón.", 2600L)
+    }
+
+    fun requestContactForBoardReply(post: CircleBulletinPost, reply: BoardReply) {
+        viewModelScope.launch {
+            val sent = networkingManager.requestContactForBoardReply(post, reply)
+            val msg = if (sent) {
+                "Solicitud prioritaria enviada al MUR de ${reply.fromPublicName}. Le pedirá autorización a su usuario."
+            } else {
+                "No pude contactar a ${reply.fromMurName} ahora mismo; la solicitud quedó registrada en Solicitudes."
+            }
+            showToast(msg, 4500L)
+        }
+    }
+
+    fun requestContactForBoardPost(post: CircleBulletinPost) {
+        viewModelScope.launch {
+            val sent = networkingManager.requestContactForBoardPost(post)
+            val msg = if (sent) {
+                "Solicitud prioritaria enviada al MUR de ${post.authorPublicName}. Le pedirá autorización a su usuario."
+            } else {
+                "No pude contactar a ${post.authorMurName} ahora mismo; la solicitud quedó registrada en Solicitudes."
+            }
+            showToast(msg, 4500L)
         }
     }
 
@@ -3995,6 +5122,16 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (_uiState.value.sensorsEnabled) {
             sensorHub.setPowerMode(SensorPowerMode.FOREGROUND)
+        }
+        networkingManager.onPresenceUpdated(sensorHub.snapshot.value, appInForeground = true)
+        val myProf = networkingManager.state.value.localPublicProfile
+        if (keepSwarm) {
+            viewModelScope.launch {
+                if (myProf.isConfigured && myProf.discoverableInCircle) {
+                    runCatching { networkingManager.saveLocalPublicProfile(myProf, announceToCircle = true) }
+                }
+                runCatching { networkingManager.syncBoardWithAllPeers() }
+            }
         }
     }
 
@@ -4678,7 +5815,35 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         )
         refreshInternalRecords()
         return if (outcome.observation != null) {
-            outcome.state.formatForPrompt()
+            val formatted = outcome.state.formatForPrompt()
+            // Detección proactiva por cámara SOLO cuando el usuario pidió explícitamente mirar
+            val visionProblem = UserNetworkingMatcher.detectNeedFromText(
+                text = listOf(
+                    outcome.observation.environment,
+                    outcome.observation.situation,
+                    outcome.observation.summary,
+                    focus,
+                ).joinToString(" "),
+                fromVision = true,
+            )
+            if (!visionProblem.isNullOrBlank()) {
+                val existing = networkingManager.state.value.requests.any {
+                    it.query.equals(visionProblem, ignoreCase = true) &&
+                        it.status != NetworkingRequestStatus.RESOLVED
+                }
+                if (!existing) {
+                    viewModelScope.launch {
+                        networkingManager.startSearch(
+                            query = visionProblem,
+                            source = "vision_detected",
+                            urgency = "high",
+                        )
+                    }
+                }
+                formatted + "\n[Networking prioritario]: Detecté una posible necesidad (\"$visionProblem\") y ya inicié la búsqueda en tu círculo de MUR."
+            } else {
+                formatted
+            }
         } else {
             outcome.error ?: "No pude mirar ahora por la cámara."
         }
@@ -4862,5 +6027,154 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    // --- Actualizaciones de la app en GitHub ---
+
+    private suspend fun maybeAutoCheckGithubUpdates(cfg: com.example.capabilities.config.MurCapabilitiesConfig) {
+        if (!cfg.autoCheckGithubUpdates) return
+        val cooldownMs = 24L * 60L * 60L * 1000L
+        if (System.currentTimeMillis() - cfg.lastGithubUpdateCheckAtMs < cooldownMs) return
+        if (!hasOnlineInternet()) return
+        val repo = cfg.githubUpdateRepo.ifBlank { DEFAULT_GITHUB_REPO }
+        val result = performGithubUpdateCheck(repo)
+        if (result is GitHubUpdateCheckState.UpdateAvailable &&
+            result.latestVersion != cfg.dismissedGithubVersion
+        ) {
+            showToast("Nueva versión v${result.latestVersion} disponible en GitHub (Apps → MUR).", 5000L)
+        }
+    }
+
+    fun checkGithubUpdatesNow(manual: Boolean = true, repoOverride: String? = null) {
+        viewModelScope.launch {
+            val repoToUse = (repoOverride ?: _uiState.value.githubUpdateRepo)
+                .trim()
+                .ifBlank { DEFAULT_GITHUB_REPO }
+            val result = performGithubUpdateCheck(repoToUse)
+            if (manual) {
+                when (result) {
+                    is GitHubUpdateCheckState.UpdateAvailable -> {
+                        if (_uiState.value.dismissedGithubVersion == result.latestVersion) {
+                            configStore.update { it.copy(dismissedGithubVersion = "") }
+                        }
+                        showToast("¡Nueva versión v${result.latestVersion} disponible en GitHub!", 4500L)
+                    }
+                    is GitHubUpdateCheckState.UpToDate -> {
+                        showToast("MUR está al día (v${result.currentVersion}).", 3200L)
+                    }
+                    is GitHubUpdateCheckState.Error -> {
+                        showToast(result.message, 4000L)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private suspend fun performGithubUpdateCheck(repoInput: String): GitHubUpdateCheckState {
+        val normalized = GitHubUpdateChecker.normalizeRepoSlug(repoInput).ifBlank { repoInput.trim() }
+        _uiState.update { it.copy(githubUpdateState = GitHubUpdateCheckState.Checking(normalized)) }
+        val result = GitHubUpdateChecker.checkLatestRelease(
+            repoInput = repoInput,
+            currentVersion = BuildConfig.VERSION_NAME,
+        )
+        _uiState.update { it.copy(githubUpdateState = result) }
+        val checkedAtMs = when (result) {
+            is GitHubUpdateCheckState.UpdateAvailable -> result.checkedAtMs
+            is GitHubUpdateCheckState.UpToDate -> result.checkedAtMs
+            else -> null
+        }
+        if (checkedAtMs != null) {
+            configStore.update { it.copy(lastGithubUpdateCheckAtMs = checkedAtMs) }
+        }
+        return result
+    }
+
+    private suspend fun checkGithubUpdatesForTool(): String {
+        val repo = _uiState.value.githubUpdateRepo.ifBlank { DEFAULT_GITHUB_REPO }
+        return when (val result = performGithubUpdateCheck(repo)) {
+            is GitHubUpdateCheckState.UpdateAvailable -> buildString {
+                append("Hay una nueva versión disponible en GitHub (${result.repo}): ")
+                append("v${result.latestVersion} (instalada: v${result.currentVersion}). ")
+                append("Título: ${result.releaseTitle}. ")
+                append("Enlace: ${result.apkDownloadUrl ?: result.releaseUrl}. ")
+                append("El usuario puede abrirlo desde Apps → MUR → Descargar en GitHub.")
+            }
+            is GitHubUpdateCheckState.UpToDate -> {
+                "MUR ya está en la última versión en GitHub (${result.repo}): instalada v${result.currentVersion}, última publicada v${result.latestVersion}."
+            }
+            is GitHubUpdateCheckState.Error -> {
+                "No pude comprobar actualizaciones en GitHub (${result.repo}): ${result.message}"
+            }
+            else -> "Comprobación finalizada para $repo."
+        }
+    }
+
+    fun updateGithubRepoConfig(repoInput: String, autoCheck: Boolean) {
+        val trimmed = repoInput.trim()
+        val normalized = if (trimmed.isBlank()) {
+            DEFAULT_GITHUB_REPO
+        } else {
+            GitHubUpdateChecker.normalizeRepoSlug(trimmed)
+        }
+        if (normalized.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    githubUpdateState = GitHubUpdateCheckState.Error(
+                        message = "Formato inválido. Usa usuario/repositorio o la URL de GitHub.",
+                        repo = trimmed,
+                        checkedAtMs = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            configStore.update {
+                it.copy(
+                    githubUpdateRepo = normalized,
+                    autoCheckGithubUpdates = autoCheck,
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    githubUpdateRepo = normalized,
+                    autoCheckGithubUpdates = autoCheck,
+                )
+            }
+            showToast("Repositorio GitHub guardado: $normalized", 2500L)
+        }
+    }
+
+    fun dismissGithubUpdate(version: String) {
+        viewModelScope.launch {
+            configStore.update { it.copy(dismissedGithubVersion = version) }
+            _uiState.update { it.copy(dismissedGithubVersion = version) }
+        }
+    }
+
+    fun openGithubUpdateUrl(url: String) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+            showToast("Enlace de actualización no válido.", 3000L)
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            getApplication<Application>().startActivity(intent)
+        }.onFailure {
+            showToast("No encontré un navegador disponible para abrir GitHub.", 3500L)
+        }
+    }
+
+    private fun hasOnlineInternet(): Boolean {
+        val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 }

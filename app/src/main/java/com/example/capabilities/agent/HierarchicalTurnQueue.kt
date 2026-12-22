@@ -11,7 +11,8 @@ package com.example.capabilities.agent
  */
 enum class TurnOrigin(val priority: Int, val labelEs: String) {
     USER(priority = 0, labelEs = "Usuario"),
-    AGENT(priority = 1, labelEs = "Agente"),
+    NETWORKING_PRIORITY(priority = 1, labelEs = "Networking"),
+    AGENT(priority = 2, labelEs = "Agente"),
 }
 
 data class QueuedTurn(
@@ -30,52 +31,69 @@ data class QueuedTurn(
 )
 
 /**
- * Cola jerárquica determinista (User-First Priority Queue) para serializar el cerebro de MUR
- * sin mezclar turnos ni dejar sin respuesta los reportes de sub-agentes:
- * - Cualquier turno [TurnOrigin.USER] entra SIEMPRE por delante de toda la cola [TurnOrigin.AGENT].
- * - Los turnos [TurnOrigin.AGENT] se encolan en orden FIFO, se deduplican por [QueuedTurn.dedupeKey],
- *   y ceden paso de inmediato ante entradas reales del usuario (pudiendo reencolarse al frente si
- *   fueron interrumpidos antes de completarse).
+ * Cola jerárquica determinista (User-First -> Networking-Priority -> Agent/Swarm)
+ * para serializar el cerebro de MUR sin mezclar turnos:
+ * - [TurnOrigin.USER] siempre entra primero.
+ * - [TurnOrigin.NETWORKING_PRIORITY] siempre se resuelve ANTES que las conversaciones
+ *   habituales entre MUR o tareas de sub-agentes.
+ * - [TurnOrigin.AGENT] se encola FIFO con deduplicación.
  */
 class HierarchicalTurnQueue {
 
     private val lock = Any()
     private val userQueue = ArrayDeque<QueuedTurn>()
+    private val networkingQueue = ArrayDeque<QueuedTurn>()
     private val agentQueue = ArrayDeque<QueuedTurn>()
 
     fun enqueue(turn: QueuedTurn): EnqueueResult = synchronized(lock) {
-        if (turn.origin == TurnOrigin.USER) {
-            // Un nuevo input del usuario reemplaza inputs de usuario en espera obsoletos
-            userQueue.clear()
-            userQueue.addLast(turn)
-            EnqueueResult(accepted = true, totalPendingAgent = agentQueue.size)
-        } else {
-            val key = turn.dedupeKey
-            if (!key.isNullOrBlank() && agentQueue.any { it.dedupeKey == key }) {
-                EnqueueResult(accepted = false, totalPendingAgent = agentQueue.size)
-            } else {
-                agentQueue.addLast(turn)
-                EnqueueResult(accepted = true, totalPendingAgent = agentQueue.size)
+        when (turn.origin) {
+            TurnOrigin.USER -> {
+                // Un nuevo input del usuario reemplaza inputs de usuario en espera obsoletos
+                userQueue.clear()
+                userQueue.addLast(turn)
+                EnqueueResult(accepted = true, totalPendingAgent = networkingQueue.size + agentQueue.size)
+            }
+            TurnOrigin.NETWORKING_PRIORITY -> {
+                val key = turn.dedupeKey
+                if (!key.isNullOrBlank() && networkingQueue.any { it.dedupeKey == key }) {
+                    EnqueueResult(accepted = false, totalPendingAgent = networkingQueue.size + agentQueue.size)
+                } else {
+                    networkingQueue.addLast(turn)
+                    EnqueueResult(accepted = true, totalPendingAgent = networkingQueue.size + agentQueue.size)
+                }
+            }
+            TurnOrigin.AGENT -> {
+                val key = turn.dedupeKey
+                if (!key.isNullOrBlank() && agentQueue.any { it.dedupeKey == key }) {
+                    EnqueueResult(accepted = false, totalPendingAgent = networkingQueue.size + agentQueue.size)
+                } else {
+                    agentQueue.addLast(turn)
+                    EnqueueResult(accepted = true, totalPendingAgent = networkingQueue.size + agentQueue.size)
+                }
             }
         }
     }
 
     /**
-     * Reencola al frente de la cola de agentes un turno que fue interrumpido por una entrada
-     * real del usuario antes de terminar su evaluación.
+     * Reencola al frente de su carril un turno prioritario/agente que fue interrumpido
+     * por una entrada real del usuario antes de terminar su evaluación.
      */
     fun requeuePreemptedAgent(turn: QueuedTurn): Boolean = synchronized(lock) {
-        if (turn.origin != TurnOrigin.AGENT) return@synchronized false
+        val targetQueue = when (turn.origin) {
+            TurnOrigin.NETWORKING_PRIORITY -> networkingQueue
+            TurnOrigin.AGENT -> agentQueue
+            TurnOrigin.USER -> return@synchronized false
+        }
         val key = turn.dedupeKey
-        if (!key.isNullOrBlank() && agentQueue.any { it.dedupeKey == key }) {
+        if (!key.isNullOrBlank() && targetQueue.any { it.dedupeKey == key }) {
             return@synchronized false
         }
-        agentQueue.addFirst(turn)
+        targetQueue.addFirst(turn)
         true
     }
 
     fun peek(): QueuedTurn? = synchronized(lock) {
-        userQueue.firstOrNull() ?: agentQueue.firstOrNull()
+        userQueue.firstOrNull() ?: networkingQueue.firstOrNull() ?: agentQueue.firstOrNull()
     }
 
     fun pollUserOnly(): QueuedTurn? = synchronized(lock) {
@@ -83,15 +101,19 @@ class HierarchicalTurnQueue {
     }
 
     fun pollNext(allowAgent: Boolean): QueuedTurn? = synchronized(lock) {
-        userQueue.removeFirstOrNull() ?: if (allowAgent) agentQueue.removeFirstOrNull() else null
+        userQueue.removeFirstOrNull()
+            ?: if (allowAgent) networkingQueue.removeFirstOrNull() ?: agentQueue.removeFirstOrNull() else null
     }
 
     fun hasPendingUser(): Boolean = synchronized(lock) { userQueue.isNotEmpty() }
 
-    fun pendingAgentCount(): Int = synchronized(lock) { agentQueue.size }
+    fun pendingNetworkingCount(): Int = synchronized(lock) { networkingQueue.size }
+
+    fun pendingAgentCount(): Int = synchronized(lock) { networkingQueue.size + agentQueue.size }
 
     fun clearAll() = synchronized(lock) {
         userQueue.clear()
+        networkingQueue.clear()
         agentQueue.clear()
     }
 

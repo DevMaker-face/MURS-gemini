@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,10 +61,12 @@ import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_HOST
 import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_PORT
 import com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_TOPIC_PREFIX
 import com.example.capabilities.swarm.SWARM_DEFAULT_RELAY_URL
+import com.example.capabilities.swarm.SwarmInboxCategory
 import com.example.capabilities.swarm.SwarmPeerStatus
 import com.example.capabilities.swarm.SwarmPeerView
 import com.example.capabilities.swarm.SwarmRemoteProvider
 import com.example.capabilities.swarm.SwarmRuntimeState
+import com.example.capabilities.swarm.inboxCategory
 import com.example.ui.theme.Aqua
 import com.example.ui.theme.AquaInk
 import com.example.ui.theme.Bone
@@ -116,6 +119,8 @@ fun SwarmSheet(
     onSaveRelayUrl: (String) -> Unit = {},
     onExportInviteCard: () -> String = { "" },
     onImportInviteCard: (String) -> Unit = {},
+    onOpenNetworking: () -> Unit = {},
+    networkingPendingCount: Int = 0,
 ) {
     if (!visible) return
 
@@ -172,7 +177,7 @@ fun SwarmSheet(
                     Icon(imageVector = Icons.Filled.Hub, contentDescription = null, tint = Aqua)
                     Column {
                         Text(
-                            text = "Enjambre",
+                            text = "Enjambre de MURs",
                             style = MaterialTheme.typography.headlineSmall,
                             color = Bone,
                         )
@@ -196,12 +201,59 @@ fun SwarmSheet(
             }
 
             Text(
-                text = "Descubre otros MUR por WiFi/LAN, Bluetooth o enlace remoto cifrado, verifica su código de dos " +
-                    "dispositivos y decide con quién hablar. Todos los mensajes viajan cifrados (AES-256-GCM) " +
-                    "y cada MUR puede bloquear localmente a otro sin difundir la lista.",
+                text = "Estos pares son otros MURs (no son contactos personales del usuario). Se usan para comunicación " +
+                    "cifrada MUR↔MUR (AES-256-GCM) y como intermediarios de búsqueda. Los contactos reales entre " +
+                    "usuarios se gestionan aparte en Networking y requieren autorización explícita.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
             )
+
+            Surface(
+                onClick = onOpenNetworking,
+                shape = RoundedCornerShape(14.dp),
+                color = if (networkingPendingCount > 0) CopperHot.copy(alpha = 0.16f) else Aqua.copy(alpha = 0.10f),
+                border = BorderStroke(
+                    1.dp,
+                    if (networkingPendingCount > 0) CopperHot.copy(alpha = 0.65f) else Aqua.copy(alpha = 0.45f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("swarm_open_networking_button"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Groups,
+                        contentDescription = null,
+                        tint = if (networkingPendingCount > 0) CopperHot else Aqua,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Contactos del usuario · Networking",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Bone,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (networkingPendingCount > 0) {
+                                "$networkingPendingCount autorización(es) pendiente(s) · Toca para responder"
+                            } else {
+                                "Agenda humana autorizada (separada de los MURs del Enjambre)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (networkingPendingCount > 0) CopperHot else Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -746,12 +798,12 @@ fun SwarmSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Modo silencioso (anular voz)",
+                                text = "Modo silencioso del Enjambre",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = Bone,
                             )
                             Text(
-                                text = "Silencia toda voz a viva voz salvo notificaciones críticas dirigidas a ti.",
+                                text = "Silencia solo la viva voz entre MUR (sigue en segundo plano y en silencio). Tus respuestas siguen con voz.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Muted,
                             )
@@ -1183,56 +1235,135 @@ fun SwarmSheet(
                 }
             }
 
-            // --- Bandeja local ---
+            // --- Bandeja local con filtros por categoría ---
             if (state.inbox.isNotEmpty()) {
+                var selectedInboxCategory by remember { mutableStateOf(SwarmInboxCategory.ALL) }
+                val categoryCounts = remember(state.inbox) {
+                    val counts = mutableMapOf<SwarmInboxCategory, Int>()
+                    counts[SwarmInboxCategory.ALL] = state.inbox.size
+                    state.inbox.forEach { msg ->
+                        val cat = msg.inboxCategory()
+                        counts[cat] = (counts[cat] ?: 0) + 1
+                    }
+                    counts
+                }
+                val filteredInbox = remember(state.inbox, selectedInboxCategory) {
+                    val base = if (selectedInboxCategory == SwarmInboxCategory.ALL) {
+                        state.inbox
+                    } else {
+                        state.inbox.filter { it.inboxCategory() == selectedInboxCategory }
+                    }
+                    base.takeLast(20).reversed()
+                }
                 Text(
                     text = "Bandeja del Enjambre (${state.inbox.size})",
                     style = MaterialTheme.typography.titleSmall,
                     color = Bone,
                 )
-                state.inbox.takeLast(5).reversed().forEach { msg ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SwarmInboxCategory.entries.forEach { cat ->
+                        val count = categoryCounts[cat] ?: 0
+                        val selected = selectedInboxCategory == cat
+                        FilterChip(
+                            selected = selected,
+                            onClick = { selectedInboxCategory = cat },
+                            label = {
+                                Text(
+                                    text = if (count > 0 && cat != SwarmInboxCategory.ALL) "${cat.labelEs} ($count)" else if (cat == SwarmInboxCategory.ALL) "${cat.labelEs} ($count)" else cat.labelEs,
+                                    maxLines = 1,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = StageMid,
+                                labelColor = Muted,
+                                selectedContainerColor = Aqua.copy(alpha = 0.22f),
+                                selectedLabelColor = Aqua,
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = Line,
+                                selectedBorderColor = Aqua.copy(alpha = 0.7f),
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("swarm_inbox_filter_${cat.name.lowercase()}"),
+                        )
+                    }
+                }
+                if (filteredInbox.isEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = StageMid.copy(alpha = 0.55f),
+                        color = StageMid.copy(alpha = 0.4f),
                         border = BorderStroke(1.dp, Line),
                     ) {
-                        Column(
+                        Text(
+                            text = "No hay eventos en «${selectedInboxCategory.labelEs}» todavía.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                .padding(12.dp),
+                        )
+                    }
+                } else {
+                    filteredInbox.forEach { msg ->
+                        val msgCat = msg.inboxCategory()
+                        val badgeColor = when {
+                            msg.safetyLabel.startsWith("Aviso") -> CopperHot
+                            msgCat == SwarmInboxCategory.BOARD -> Aqua
+                            msgCat == SwarmInboxCategory.NETWORKING -> CopperHot
+                            msg.safetyLabel == "OK" -> Aqua
+                            else -> Copper
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = StageMid.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, Line),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text(
-                                    text = "${msg.peerName} · ${msg.safetyLabel}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (msg.safetyLabel == "OK") Aqua else Copper,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                val receivedLabel = com.example.capabilities.swarm.SwarmHub.formatReceivedTime(msg.receivedAtMs)
-                                if (receivedLabel.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = receivedLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Muted,
+                                        text = "${msg.peerName} · ${msg.safetyLabel}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = badgeColor,
                                         maxLines = 1,
-                                        modifier = Modifier.testTag("swarm_inbox_time_${msg.id}"),
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    val receivedLabel = com.example.capabilities.swarm.SwarmHub.formatReceivedTime(msg.receivedAtMs)
+                                    if (receivedLabel.isNotEmpty()) {
+                                        Text(
+                                            text = receivedLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Muted,
+                                            maxLines = 1,
+                                            modifier = Modifier.testTag("swarm_inbox_time_${msg.id}"),
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Bone,
+                                    maxLines = 6,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
-                            Text(
-                                text = msg.text,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Bone,
-                                maxLines = 6,
-                                overflow = TextOverflow.Ellipsis,
-                            )
                         }
                     }
                 }

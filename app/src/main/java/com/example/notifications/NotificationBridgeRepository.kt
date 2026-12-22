@@ -494,6 +494,15 @@ object NotificationBridgeRepository {
             )
         }
 
+        if (com.example.capabilities.documents.DocumentAccessEngine.notificationMentionsAttachment(content)) {
+            suggestions += SuggestedNotificationAction(
+                id = "share_doc",
+                label = "Revisar adjunto",
+                kind = NotificationActionKind.SHARE_DOCUMENT,
+                promptInstruction = "Abre la bandeja de Documentos para compartir o elegir el adjunto y que MUR te lo explique.",
+            )
+        }
+
         if (urls.isNotEmpty() && videoUrl == null) {
             suggestions += SuggestedNotificationAction(
                 id = "open_bg_url",

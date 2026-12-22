@@ -159,6 +159,18 @@ class SwarmHub(
     private var onDialogueStartCb: (peerId: String, peerName: String) -> Unit = onDialogueStart
     @Volatile
     private var onDialogueSpokenCb: (peerId: String, text: String) -> Unit = onDialogueSpoken
+    @Volatile
+    private var onNetworkingPacketCb: (
+        peerId: String,
+        peerName: String,
+        packet: com.example.capabilities.networking.NetworkingWirePacket,
+    ) -> Unit = { _, _, _ -> }
+    @Volatile
+    private var onPeerConnectedCb: (peerId: String, peerName: String) -> Unit = { _, _ -> }
+    private val networkingJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
 
     fun attachCallbacks(
         owner: Any,
@@ -178,6 +190,20 @@ class SwarmHub(
         onPeerMessageCb = onPeerMessage
         onDialogueStartCb = onDialogueStart
         onDialogueSpokenCb = onDialogueSpoken
+    }
+
+    /** Conecta el receptor de paquetes prioritarios de networking de usuarios (`__SWARM_NET__`). */
+    fun setNetworkingPacketListener(
+        listener: (peerId: String, peerName: String, packet: com.example.capabilities.networking.NetworkingWirePacket) -> Unit,
+    ) {
+        onNetworkingPacketCb = listener
+    }
+
+    /** Notifica cuando un par aprobado queda conectado para sincronizar el Tablón del círculo. */
+    fun setPeerConnectedListener(
+        listener: (peerId: String, peerName: String) -> Unit,
+    ) {
+        onPeerConnectedCb = listener
     }
 
     fun detachCallbacks(owner: Any) {
@@ -555,11 +581,34 @@ class SwarmHub(
             runCatching { bluetoothTransport.start() }
         }
         if (rt.remoteEnabled) {
-            if (rt.remoteProvider == SwarmRemoteProvider.FIREBASE) {
-                runCatching { firebaseTransport.ensureConnected() }
+            when (rt.remoteProvider) {
+                SwarmRemoteProvider.FIREBASE -> {
+                    runCatching { firebaseTransport.ensureConnected() }
+                }
+                SwarmRemoteProvider.MQTT -> {
+                    if (!rt.remoteConnected && activeMqttConfig.host.isNotBlank()) {
+                        runCatching { mqttTransport.start(activeMqttConfig) }
+                    }
+                }
+                SwarmRemoteProvider.HTTPS_RELAY -> {
+                    if (!rt.remoteConnected) {
+                        runCatching { remoteTransport.start(rt.remoteRelayUrl) }
+                    }
+                }
             }
             maybeReconnectRemotePeers()
         }
+    }
+
+    /**
+     * Reacciona al instante cuando Android cambia de red (Wi-Fi ↔ datos móviles)
+     * o recupera conectividad tras Doze, sin esperar al siguiente ciclo de 30 s.
+     */
+    fun onNetworkChanged() {
+        val rt = _runtime.value
+        if (!rt.desiredEnabled) return
+        lastNsdAttemptMs = 0L
+        ensureAlive()
     }
 
     fun compactNotificationStatus(): String {
@@ -1160,6 +1209,9 @@ class SwarmHub(
         }
         if (record != null && record.status == SwarmPeerStatus.APPROVED) {
             maybeStartDialogue(record, key)
+            scope.launch {
+                runCatching { onPeerConnectedCb(record.card.peerId, record.publicName) }
+            }
         }
 
         scope.launch(Dispatchers.IO) {
@@ -1278,6 +1330,21 @@ class SwarmHub(
                         Json.decodeFromString(SwarmPeerProfile.serializer(), json)
                     }.onSuccess { profile ->
                         storePeerProfile(profile.peerId, profile)
+                    }
+                    return
+                }
+                // Paquete prioritario de networking entre usuarios: se procesa ANTES que
+                // la conversación autónoma habitual y nunca consume cuota de diálogo.
+                if (inbound.text.startsWith(com.example.capabilities.networking.SWARM_NET_PREFIX)) {
+                    val payload = inbound.text.substring(com.example.capabilities.networking.SWARM_NET_PREFIX.length)
+                    runCatching {
+                        networkingJson.decodeFromString(
+                            com.example.capabilities.networking.NetworkingWirePacket.serializer(),
+                            payload,
+                        )
+                    }.onSuccess { packet ->
+                        recordNetworkingInboxEvent(record.card.peerId, record.publicName, packet, outbound = false)
+                        runCatching { onNetworkingPacketCb(record.card.peerId, record.publicName, packet) }
                     }
                     return
                 }
@@ -1646,7 +1713,12 @@ class SwarmHub(
         registry.approve(rec.card.peerId)
         val updated = registry.find(rec.card.peerId) ?: rec
         val key = updated.card.peerId.lowercase()
-        if (activeConnection(key) != null) maybeStartDialogue(updated, key)
+        if (activeConnection(key) != null) {
+            maybeStartDialogue(updated, key)
+            scope.launch {
+                runCatching { onPeerConnectedCb(updated.card.peerId, updated.publicName) }
+            }
+        }
         // Intercambio de perfil de networking: enviamos nuestro perfil al par aprobado.
         scope.launch { sendLocalProfileToPeer(updated.card.peerId) }
         return "${rec.publicName} aprobado. Confirma siempre que el código de verificación coincidía en ambos dispositivos."
@@ -2195,6 +2267,116 @@ class SwarmHub(
         val profile = localProfileSnapshot() ?: return
         val json = Json.encodeToString(SwarmPeerProfile.serializer(), profile)
         runCatching { sendChat(peerId, "__SWARM_PROFILE__$json") }
+    }
+
+    /**
+     * Envía un paquete prioritario de networking cifrado a un par aprobado,
+     * saltándose las cuotas o pausas de la conversación autónoma habitual.
+     */
+    suspend fun sendNetworkingPacket(
+        peerId: String,
+        packet: com.example.capabilities.networking.NetworkingWirePacket,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val rec = registry.find(peerId) ?: return@withContext false
+        if (rec.status != SwarmPeerStatus.APPROVED) return@withContext false
+        if (blockRegistry.isBlocked(rec.card.peerId, rec.card.fingerprint)) return@withContext false
+        val encoded = com.example.capabilities.networking.SWARM_NET_PREFIX +
+            networkingJson.encodeToString(
+                com.example.capabilities.networking.NetworkingWirePacket.serializer(),
+                packet,
+            )
+        if (encoded.toByteArray(Charsets.UTF_8).size > SWARM_MAX_FRAME_BYTES - 1024) return@withContext false
+        val key = rec.card.peerId.lowercase()
+        val conn = activeConnection(key) ?: connectBestAvailableSync(rec) ?: return@withContext false
+        val sent = conn.sendData("chat", encoded) != null
+        if (sent) {
+            recordNetworkingInboxEvent(rec.card.peerId, rec.publicName, packet, outbound = true)
+        }
+        sent
+    }
+
+    /** Cuenta cuántos MURs aprobados están conectados ahora mismo (para reportes honestos). */
+    fun onlineApprovedPeerCount(): Int =
+        registry.records.value.count { rec ->
+            rec.status == SwarmPeerStatus.APPROVED &&
+                !blockRegistry.isBlocked(rec.card.peerId, rec.card.fingerprint) &&
+                activeConnection(rec.card.peerId.lowercase()) != null
+        }
+
+    /** Registra eventos de Tablón/Networking visibles en el buzón del Enjambre (sin datos privados). */
+    private fun recordNetworkingInboxEvent(
+        peerId: String,
+        peerName: String,
+        packet: com.example.capabilities.networking.NetworkingWirePacket,
+        outbound: Boolean,
+    ) {
+        val dir = if (outbound) "→" else "←"
+        val formatted: Pair<String, String>? = when (packet.kind) {
+            "board_publish" -> {
+                val post = packet.boardPost ?: return
+                val label = if (outbound) "Tablón · Enviado" else "Tablón · Recibido"
+                val safeTitle = com.example.capabilities.networking.ProgressiveProfileBuilder.stripPrivatePii(post.title).take(90)
+                label to "$dir [${post.kind.labelEs}] $safeTitle"
+            }
+            "board_sync" -> {
+                if (packet.boardPosts.isEmpty()) return
+                val label = if (outbound) "Tablón · Sync enviado" else "Tablón · Sync recibido"
+                label to "$dir Sincronizados ${packet.boardPosts.size} anuncio(s) activo(s) del círculo."
+            }
+            "board_reply" -> {
+                val rep = packet.boardReply ?: return
+                val label = if (outbound) "Tablón · Coincidencia enviada" else "Tablón · Coincidencia"
+                val safeMsg = com.example.capabilities.networking.ProgressiveProfileBuilder.stripPrivatePii(rep.message).take(120)
+                label to "$dir $safeMsg"
+            }
+            "search_req" -> {
+                val label = if (outbound) "Networking · Búsqueda" else "Networking · Consulta"
+                val safeQ = com.example.capabilities.networking.ProgressiveProfileBuilder.stripPrivatePii(packet.query).take(90)
+                label to "$dir Búsqueda prioritaria: \"$safeQ\""
+            }
+            "search_hit" -> {
+                val cand = packet.candidate ?: return
+                val label = if (outbound) "Networking · Candidato enviado" else "Networking · Candidato"
+                val head = cand.headline.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                label to "$dir Candidato compatible: ${cand.userPublicName}$head"
+            }
+            "contact_req" -> {
+                val label = "Networking · Prioridad"
+                val safeNeed = com.example.capabilities.networking.ProgressiveProfileBuilder.stripPrivatePii(packet.needSummary.ifBlank { packet.query }).take(90)
+                label to "$dir Solicitud de autorización de contacto por \"$safeNeed\""
+            }
+            "contact_res" -> {
+                val label = "Networking · Autorización"
+                val decision = if (packet.granted) {
+                    "Autorizó compartir contacto (sin exponer datos aquí)."
+                } else {
+                    val reason = packet.declineReason.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                    "No autorizó compartir contacto$reason"
+                }
+                label to "$dir $decision"
+            }
+            else -> null
+        }
+        formatted?.let { (label, text) ->
+            runCatching { inbox.add(peerId, peerName, text, label) }
+        }
+    }
+
+    /** Difunde un paquete prioritario de networking a todos los pares aprobados en línea. */
+    suspend fun broadcastNetworkingPacket(
+        packet: com.example.capabilities.networking.NetworkingWirePacket,
+    ): Int = withContext(Dispatchers.IO) {
+        val approved = registry.records.value.filter {
+            it.status == SwarmPeerStatus.APPROVED &&
+                !blockRegistry.isBlocked(it.card.peerId, it.card.fingerprint)
+        }
+        var sentCount = 0
+        for (rec in approved) {
+            if (sendNetworkingPacket(rec.card.peerId, packet)) {
+                sentCount++
+            }
+        }
+        sentCount
     }
 
     // --- Canales MUR-MUR ------------------------------------------------------

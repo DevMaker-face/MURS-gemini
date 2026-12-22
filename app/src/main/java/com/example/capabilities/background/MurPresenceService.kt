@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -56,6 +60,8 @@ class MurPresenceService : Service() {
     private var lastShakeNotifAtMs = 0L
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkReconnectJob: Job? = null
     @Volatile
     private var swarmKeepAliveRequested = false
     @Volatile
@@ -157,6 +163,7 @@ class MurPresenceService : Service() {
         collectorJob?.cancel()
         tickJob?.cancel()
         swarmKeepAliveJob?.cancel()
+        networkReconnectJob?.cancel()
         releaseSwarmLocks()
         scope.cancel()
         if (sensorHub.snapshot.value.isBackground) {
@@ -285,9 +292,58 @@ class MurPresenceService : Service() {
                 if (!lock.isHeld) lock.acquire()
             }
         }
+        registerNetworkCallbackIfNeeded()
+    }
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (networkCallback != null) return
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scheduleNetworkReconnect()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        scheduleNetworkReconnect()
+                    }
+                }
+            }
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        networkReconnectJob?.cancel()
+        networkReconnectJob = null
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        }
+    }
+
+    private fun scheduleNetworkReconnect() {
+        if (!swarmKeepAliveRequested) return
+        networkReconnectJob?.cancel()
+        networkReconnectJob = scope.launch {
+            delay(NETWORK_RECONNECT_DEBOUNCE_MS)
+            val hub = SwarmHub.activeInstance ?: return@launch
+            if (hub.isSwarmDesiredOrRunning) {
+                runCatching { hub.onNetworkChanged() }
+                updateOngoingNotification()
+            }
+        }
     }
 
     private fun releaseSwarmLocks() {
+        unregisterNetworkCallback()
         runCatching {
             wakeLock?.let { lock -> if (lock.isHeld) lock.release() }
         }
@@ -420,6 +476,7 @@ class MurPresenceService : Service() {
         const val EXTRA_SWARM_KEEPALIVE = "com.example.extra.SWARM_KEEPALIVE"
         private const val MAINTENANCE_INTERVAL_MS = 15L * 60L * 1000L
         private const val SWARM_KEEPALIVE_INTERVAL_MS = 30L * 1000L
+        private const val NETWORK_RECONNECT_DEBOUNCE_MS = 2_000L
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
 
         private val _running = MutableStateFlow(false)

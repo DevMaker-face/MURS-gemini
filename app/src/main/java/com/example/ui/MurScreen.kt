@@ -90,8 +90,10 @@ import com.example.domain.PresenceStatus
 import com.example.domain.UserLearningEngine
 import com.example.ui.components.BrowserSheet
 import com.example.ui.components.ControlPanel
+import com.example.ui.components.DocumentsSheet
 import com.example.ui.components.InspectorSheet
 import com.example.ui.components.McpSheet
+import com.example.ui.components.NetworkingSheet
 import com.example.ui.components.SwarmSheet
 import com.example.ui.components.MurAccountSheet
 import com.example.ui.components.NotificationBridgeSheet
@@ -139,6 +141,7 @@ fun MurScreen(
     val studioEnvironment by viewModel.studioEnvironment.collectAsStateWithLifecycle()
     val visualAwareness by viewModel.visualAwarenessState.collectAsStateWithLifecycle()
     val swarmState by viewModel.swarmState.collectAsStateWithLifecycle()
+    val networkingState by viewModel.networkingState.collectAsStateWithLifecycle()
     val activeSubAgentsCount = subAgents.count { it.status.isLive }
     var mcpSheetOpen by remember { mutableStateOf(false) }
     var swarmSheetOpen by remember { mutableStateOf(false) }
@@ -182,6 +185,13 @@ fun MurScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) viewModel.addCustomAvatarFromUri(uri)
+    }
+
+    // Selector cero-permisos (SAF) para compartir documentos con MUR.
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.onDocumentPickedFromPicker(uri)
     }
 
     LaunchedEffect(Unit) {
@@ -680,11 +690,21 @@ fun MurScreen(
                 viewModel.togglePanel()
                 viewModel.setNotificationBridgeOpen(true)
             },
+            onOpenDocuments = {
+                viewModel.togglePanel()
+                viewModel.setDocumentsSheetOpen(true)
+            },
+            pendingDocumentsCount = state.pendingDocuments.size,
             onOpenInspector = { viewModel.setInspectorOpen(true) },
             onOpenMcp = { mcpSheetOpen = true },
             onOpenSwarm = { swarmSheetOpen = true },
             swarmEnabled = swarmState.enabled || swarmState.running,
             swarmPeerCount = swarmState.peers.size,
+            onOpenNetworking = {
+                viewModel.togglePanel()
+                viewModel.setNetworkingSheetOpen(true)
+            },
+            networkingPendingCount = networkingState.pendingCount,
             onOpenAccount = { accountSheetOpen = true },
             onOpenPc = { PcWindow.show() },
             hologramPinned = holoSession.pinned,
@@ -697,6 +717,9 @@ fun MurScreen(
             sensorsEnabled = state.sensorsEnabled,
             sensorsSubtitle = com.example.capabilities.sensors.StudioAwarenessFormatter.describeCompactStatus(studioEnvironment),
             onToggleStudioSensors = viewModel::toggleStudioSensors,
+            githubUpdateAvailableVersion = (state.githubUpdateState as? com.example.capabilities.updates.GitHubUpdateCheckState.UpdateAvailable)
+                ?.latestVersion
+                ?.takeIf { it != state.dismissedGithubVersion },
             onToggleTvMode = viewModel::toggleTvMode,
             onReset = viewModel::resetSession,
             modifier = Modifier
@@ -914,6 +937,75 @@ fun MurScreen(
             onDismiss = { viewModel.setNotificationBridgeOpen(false) },
         )
 
+        DocumentsSheet(
+            visible = state.documentsSheetOpen,
+            pendingDocuments = state.pendingDocuments,
+            analyzedDocuments = state.analyzedDocuments,
+            documentRules = state.documentRules,
+            analyzingDocumentId = state.analyzingDocumentId,
+            errorMessage = state.documentErrorMessage,
+            onPickFile = {
+                documentPickerLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "text/*",
+                        "application/json",
+                        "application/xml",
+                        "image/*",
+                    ),
+                )
+            },
+            onApprove = { doc, always, target ->
+                viewModel.approvePendingDocument(doc, rememberAlways = always, ruleTargetOverride = target)
+            },
+            onDeny = { doc, never, target ->
+                viewModel.denyPendingDocument(doc, rememberNever = never, ruleTargetOverride = target)
+            },
+            onSetRule = viewModel::setDocumentAccessRule,
+            onDeleteRule = viewModel::deleteDocumentRule,
+            onPresentRecord = viewModel::presentAnalyzedDocument,
+            onAskRecord = viewModel::askAboutAnalyzedDocument,
+            onReadRecordAloud = viewModel::readAnalyzedDocumentAloud,
+            onDeleteRecord = viewModel::deleteAnalyzedDocument,
+            onDismissError = viewModel::clearDocumentError,
+            onDismiss = { viewModel.setDocumentsSheetOpen(false) },
+        )
+
+        NetworkingSheet(
+            visible = state.networkingSheetOpen,
+            state = networkingState,
+            onSearchService = { query -> viewModel.startNetworkingSearch(query, source = "user_request") },
+            onRequestCandidateContact = viewModel::requestCandidateContact,
+            onDeclineCandidate = viewModel::declineNetworkingCandidate,
+            onAuthorizeIncoming = viewModel::authorizeIncomingContact,
+            onBeginDeclineIncoming = viewModel::beginDeclineIncomingContact,
+            onFinalizeDeclineIncoming = viewModel::finalizeDeclineIncomingContact,
+            onDismissRequest = viewModel::dismissNetworkingRequest,
+            onSavePublicProfile = viewModel::saveUserPublicProfile,
+            onSavePrivateContact = viewModel::saveUserPrivateContact,
+            onRemoveUserContact = viewModel::removeUserContact,
+            onApproveSuggestion = viewModel::approveProfileSuggestion,
+            onApproveLocalSuggestions = viewModel::approveLocalProfileSuggestions,
+            onRejectSuggestion = viewModel::rejectProfileSuggestion,
+            onUpdateResearchSettings = viewModel::updateProfileResearchSettings,
+            onScanHistoryForProfile = viewModel::scanHistoryForProfileNow,
+            onRunWebResearchNow = viewModel::runProfileWebResearchNow,
+            onlineMurPeersCount = swarmState.peers.count {
+                it.status == com.example.capabilities.swarm.SwarmPeerStatus.APPROVED && it.online && !it.blocked
+            },
+            onPublishBulletinPost = viewModel::publishBulletinPost,
+            onPublishJobSearchFromProfile = viewModel::publishJobSearchFromProfile,
+            onSyncBulletinBoard = viewModel::syncBulletinBoardNow,
+            onRemoveBulletinPost = viewModel::removeBulletinPost,
+            onRequestContactForBoardReply = viewModel::requestContactForBoardReply,
+            onRequestContactForBoardPost = viewModel::requestContactForBoardPost,
+            onDeliverDeferredNow = viewModel::deliverDeferredNetworkingNow,
+            onDismiss = { viewModel.setNetworkingSheetOpen(false) },
+        )
+
         McpSheet(
             visible = mcpSheetOpen,
             servers = mcpServers,
@@ -960,6 +1052,11 @@ fun MurScreen(
             onToggleBackgroundContinue = viewModel::setSwarmBackgroundContinue,
             voiceSilentMode = state.voiceSilentMode,
             onToggleVoiceSilentMode = viewModel::setVoiceSilentMode,
+            onOpenNetworking = {
+                swarmSheetOpen = false
+                viewModel.setNetworkingSheetOpen(true)
+            },
+            networkingPendingCount = networkingState.pendingCount,
             onToggleBluetooth = { enabled ->
                 if (enabled) {
                     val missing = com.example.capabilities.swarm.SwarmBtPermissions.missingPermissions(context)
@@ -1031,9 +1128,19 @@ fun MurScreen(
             onDismiss = { PcWindow.hide() },
         )
 
-        // La ficha personal y la cuenta de Google de MUR (botón MUR del panel).
+        // La ficha personal, cuenta de Google y actualizaciones de MUR (botón MUR del panel).
         MurAccountSheet(
             visible = accountSheetOpen,
+            githubUpdateState = state.githubUpdateState,
+            githubUpdateRepo = state.githubUpdateRepo,
+            autoCheckGithubUpdates = state.autoCheckGithubUpdates,
+            dismissedGithubVersion = state.dismissedGithubVersion,
+            onCheckGithubUpdates = { repo ->
+                viewModel.checkGithubUpdatesNow(manual = true, repoOverride = repo)
+            },
+            onSaveGithubConfig = viewModel::updateGithubRepoConfig,
+            onOpenGithubRelease = viewModel::openGithubUpdateUrl,
+            onDismissGithubUpdate = viewModel::dismissGithubUpdate,
             onDismiss = { accountSheetOpen = false },
         )
     }

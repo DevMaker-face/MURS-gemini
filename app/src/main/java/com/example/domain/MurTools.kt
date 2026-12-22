@@ -147,6 +147,8 @@ class MurTools(
     var onTriggerSleep: (suspend () -> String)? = null
     var onVisionLook: (suspend (lens: String, focus: String) -> String)? = null
     var onScreenLook: (suspend (question: String, includeElements: Boolean) -> String)? = null
+    var onCircleBoardAction: (suspend (action: String, kind: String, title: String, details: String) -> String)? = null
+    var onCheckGithubUpdate: (suspend () -> String)? = null
 
     /** Enjambre MUR-MUR (Fase 1): lo instala el ViewModel; ausente en modo headless puro. */
     var swarmHub: com.example.capabilities.swarm.SwarmController? = null
@@ -258,6 +260,8 @@ class MurTools(
         "swarm_peers",
         "swarm_peer_action",
         "swarm_block",
+        "circle_board",
+        "github_update_check",
         "model_health",
         "presentation_mode",
         "pc_install",
@@ -997,6 +1001,29 @@ class MurTools(
             optionalParameters = listOf("peer_id", "category", "reason", "ttl_minutes"),
         ),
         FunctionDeclaration(
+            name = "circle_board",
+            description = "Opera sobre el Tablón público del círculo de MURs en el Enjambre (NO es búsqueda en internet; para internet usa `web_search`). Sirve para publicar anuncios públicos sin datos privados (`SEEKING_WORK`, `OFFERING_SERVICE`, `SEEKING_SERVICE`, `OPPORTUNITY`), buscar oportunidades desde el perfil real del usuario, listar anuncios/coincidencias o sincronizar con pares conectados. Siempre devuelve el conteo real `deliveredToPeers` para informar con honestidad.",
+            parameters = mapOf(
+                "action" to Schema.enumeration(
+                    values = listOf("publish_from_profile", "publish", "list", "sync", "search_circle"),
+                    description = "publish_from_profile: publica 'Busco trabajo' usando el perfil real del usuario; publish: crea anuncio público; list: muestra anuncios y coincidencias activas; sync: sincroniza anuncios con MURs en línea; search_circle: lanza búsqueda prioritaria directa en el círculo.",
+                ),
+                "kind" to Schema.enumeration(
+                    values = listOf("SEEKING_WORK", "OFFERING_SERVICE", "SEEKING_SERVICE", "OPPORTUNITY"),
+                    description = "Tipo de anuncio (para publish).",
+                ),
+                "title" to Schema.string(description = "Título breve del anuncio o necesidad a buscar (sin datos privados)."),
+                "details" to Schema.string(description = "Resumen público laboral o detalles (sin teléfono, correo ni dirección privada)."),
+            ),
+            optionalParameters = listOf("kind", "title", "details"),
+        ),
+        FunctionDeclaration(
+            name = "github_update_check",
+            description = "Comprueba en GitHub Releases si existe una nueva versión de MUR publicada frente a la versión instalada actualmente.",
+            parameters = emptyMap(),
+            optionalParameters = emptyList(),
+        ),
+        FunctionDeclaration(
             name = "model_health",
             description = "Ejecuta un ping-pong rápido sobre los modelos configurados (Gemini y NVIDIA/OpenAI), actualiza las listas desde el proveedor y elimina modelos obsoletos (404/410).",
             parameters = mapOf(
@@ -1277,6 +1304,14 @@ class MurTools(
             "sleep_consolidate" -> "Hago una rutina de sueño para consolidar memorias y lugares."
             "vision_look" -> "Echo un vistazo rápido por la cámara para ver dónde estamos y quién está."
             "swarm_peers" -> "Reviso los MUR cercanos en mi Enjambre."
+            "circle_board" -> when (s("action")) {
+                "publish_from_profile" -> "Publico tu búsqueda laboral en el Tablón público del círculo de MURs."
+                "publish" -> "Publico un anuncio en el Tablón del círculo de MURs."
+                "sync" -> "Sincronizo el Tablón del círculo con los MURs conectados."
+                "search_circle" -> "Consulto prioritariamente al círculo de MURs."
+                else -> "Reviso el Tablón público del círculo de MURs."
+            }
+            "github_update_check" -> "Compruebo en GitHub si hay una nueva versión de MUR."
             "swarm_peer_action" -> when (s("action")) {
                 "approve" -> "Apruebo a un MUR cercano en mi Enjambre."
                 "revoke" -> "Reviso la confianza de un MUR cercano."
@@ -1882,6 +1917,23 @@ class MurTools(
                 reason = str("reason"),
                 ttlMinutes = int("ttl_minutes"),
             )
+            "circle_board" -> {
+                val cb = onCircleBoardAction
+                if (cb != null) {
+                    cb(
+                        str("action").ifBlank { "list" },
+                        str("kind").ifBlank { "SEEKING_WORK" },
+                        str("title"),
+                        str("details"),
+                    )
+                } else {
+                    "El Tablón del círculo de MURs no está disponible en este modo."
+                }
+            }
+            "github_update_check" -> {
+                val cb = onCheckGithubUpdate
+                if (cb != null) cb() else "La comprobación de actualizaciones de GitHub no está disponible en este modo."
+            }
             "model_health" -> runModelHealthReport(bool("force_sync") ?: true)
 
             else -> "No tengo esa herramienta ($name)."
@@ -3145,12 +3197,24 @@ class MurTools(
                 if ("enjambre" in lower || "swarm" in lower || "bloque" in lower || "mur cercano" in lower ||
                     "otro mur" in lower || "par cercano" in lower
                 ) {
-                    addAll(listOf("swarm_peers", "swarm_peer_action", "swarm_block"))
+                    addAll(listOf("swarm_peers", "swarm_peer_action", "swarm_block", "circle_board"))
+                }
+                if ("oportunidad" in lower || "trabajo" in lower || "empleo" in lower || "laboral" in lower ||
+                    "tablón" in lower || "tablon" in lower || "anuncio" in lower || "círculo" in lower ||
+                    "circulo" in lower || "networking" in lower || "perfil" in lower || "servicio" in lower ||
+                    "contacto" in lower
+                ) {
+                    add("circle_board")
                 }
                 if ("pantalla" in lower || "screen" in lower || "captura" in lower || "manos" in lower ||
                     "que ves" in lower || "qué ves" in lower || "que hay" in lower || "qué hay" in lower || "toca " in lower
                 ) {
                     addAll(listOf("screen_look", "hands_screen", "hands_act", "hands_task"))
+                }
+                if ("actualiz" in lower || "versión" in lower || "version" in lower ||
+                    "github" in lower || "update" in lower
+                ) {
+                    add("github_update_check")
                 }
             }
         }

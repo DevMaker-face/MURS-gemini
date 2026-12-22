@@ -10,6 +10,7 @@ enum class NotificationActionKind {
     ADD_CALENDAR,
     PLAY_VIDEO,
     OPEN_EMAIL_STUDIO,
+    SHARE_DOCUMENT,
     DISMISS,
 }
 

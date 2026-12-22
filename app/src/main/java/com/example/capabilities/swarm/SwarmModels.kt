@@ -146,6 +146,19 @@ data class SwarmInboxMessage(
     val safetyLabel: String = "OK",
 )
 
+enum class SwarmInboxCategory(val labelEs: String) {
+    ALL("Todos"),
+    MESSAGES("Mensajes"),
+    BOARD("Tablón"),
+    NETWORKING("Networking"),
+}
+
+fun SwarmInboxMessage.inboxCategory(): SwarmInboxCategory = when {
+    safetyLabel.startsWith("Tablón", ignoreCase = true) -> SwarmInboxCategory.BOARD
+    safetyLabel.startsWith("Networking", ignoreCase = true) -> SwarmInboxCategory.NETWORKING
+    else -> SwarmInboxCategory.MESSAGES
+}
+
 enum class SwarmAlertKind {
     INFO,
     WARNING,

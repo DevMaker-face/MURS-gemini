@@ -196,21 +196,21 @@ class VoiceAndAudioTest {
     }
 
     @Test
-    fun `tts voice policy speaks for user replies and critical notifications while respecting silent mode`() {
+    fun `tts voice policy keeps user replies and alerts voiced when swarm silent mode is enabled`() {
         assertTrue(
             TtsVoicePolicy.shouldSpeak(TtsPolicyContext(category = TtsCategory.USER_DIRECT_REPLY)),
         )
-        assertFalse(
+        assertTrue(
             TtsVoicePolicy.shouldSpeak(
                 TtsPolicyContext(category = TtsCategory.USER_DIRECT_REPLY, voiceSilentMode = true),
             ),
         )
-        assertFalse(
+        assertTrue(
             TtsVoicePolicy.shouldSpeak(
                 TtsPolicyContext(category = TtsCategory.USER_NOTIFICATION, voiceSilentMode = true),
             ),
         )
-        assertFalse(
+        assertTrue(
             TtsVoicePolicy.shouldSpeak(
                 TtsPolicyContext(category = TtsCategory.SYSTEM_ALERT, voiceSilentMode = true),
             ),

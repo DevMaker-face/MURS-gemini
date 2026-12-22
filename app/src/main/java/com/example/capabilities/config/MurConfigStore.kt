@@ -73,7 +73,7 @@ data class MurCapabilitiesConfig(
     val swarmReadPeerAloud: Boolean = false,
     /** Mantener la conversación MUR-MUR en segundo plano aunque el usuario use el móvil. */
     val swarmBackgroundContinue: Boolean = false,
-    /** Modo silencioso de voz (anula todo TTS salvo notificaciones críticas al usuario). */
+    /** Modo silencioso del Enjambre (anula solo la viva voz de conversaciones MUR-MUR; no afecta al usuario). */
     val voiceSilentMode: Boolean = false,
     /** Descubrimiento y comunicación MUR-MUR por Bluetooth (BLE + L2CAP/RFCOMM). */
     val swarmBluetoothEnabled: Boolean = false,
@@ -90,6 +90,14 @@ data class MurCapabilitiesConfig(
     val swarmMqttUsername: String = "",
     val swarmMqttPassword: String = "",
     val swarmMqttTopicPrefix: String = com.example.capabilities.swarm.SWARM_DEFAULT_MQTT_TOPIC_PREFIX,
+    /** Repositorio GitHub (usuario/repositorio) para buscar nuevas versiones de MUR. */
+    val githubUpdateRepo: String = com.example.capabilities.updates.DEFAULT_GITHUB_REPO,
+    /** Comprobar automáticamente cada 24 h si existe una nueva versión en GitHub. */
+    val autoCheckGithubUpdates: Boolean = true,
+    /** Timestamp de la última comprobación de actualizaciones en GitHub. */
+    val lastGithubUpdateCheckAtMs: Long = 0L,
+    /** Versión descartada manualmente por el usuario para no mostrar banner repetido. */
+    val dismissedGithubVersion: String = "",
 )
 
 class MurConfigStore(private val context: Context) {
