@@ -240,17 +240,17 @@ object MurToolSchemas {
         ),
         ToolDef(
             name = "notifications_list",
-            description = "Lista las notificaciones reales recibidas en el teléfono (incluyendo WhatsApp, mensajes, correos y alertas) con remitente, contenido completo, enlaces y acciones disponibles.",
+            description = "Lista las notificaciones reales recibidas en el teléfono (WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y cualquier otra app compatible) con remitente, contenido completo, enlaces, si admite respuesta directa (RemoteInput) y acciones disponibles.",
             params = listOf(
-                ParamDef("filter", "string", "Filtrar notificaciones.", enumValues = listOf("all", "whatsapp", "unread"), required = false),
+                ParamDef("filter", "string", "Filtrar notificaciones.", enumValues = listOf("all", "whatsapp", "messaging", "replyable", "unread"), required = false),
                 ParamDef("limit", "integer", "Máximo de notificaciones a mostrar.", required = false),
             ),
         ),
         ToolDef(
             name = "notifications_reply",
-            description = "Responde directamente un mensaje de WhatsApp u otra app de mensajería usando su notificación activa sin salir de MUR.",
+            description = "Responde directamente un mensaje o comentario desde la notificación activa de WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Messenger, Discord, Signal, SMS o cualquier app compatible que exponga RemoteInput, sin salir de MUR. Si la notificación no expone RemoteInput, ofrece abrirla con notifications_action(action=\"open_app\").",
             params = listOf(
-                ParamDef("target", "string", "ID de la notificación o nombre del contacto/conversación."),
+                ParamDef("target", "string", "ID de la notificación, nombre del contacto/conversación o app/alias (ej. whatsapp, telegram, x, tiktok, youtube, instagram)."),
                 ParamDef("message", "string", "Texto exacto de respuesta a enviar."),
             ),
         ),

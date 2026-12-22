@@ -68,9 +68,19 @@ class MurNotificationListenerService : NotificationListenerService() {
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isSummary = (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         val isWhatsApp = NotificationBridgeRepository.isWhatsAppPackage(pkg)
+        val isKnownMessaging = isWhatsApp || NotificationBridgeRepository.isKnownMessagingPackage(pkg)
 
-        // Ignore noisy persistent OS service banners unless they belong to messaging/media with clear actions
-        if (isOngoing && !isWhatsApp) return
+        // Collect actions from both primary notification shade and WearableExtender (used by many chat/social apps)
+        val standardActions = (0 until NotificationCompat.getActionCount(notification))
+            .mapNotNull { i -> NotificationCompat.getAction(notification, i) }
+        val wearableActions = runCatching {
+            NotificationCompat.WearableExtender(notification).actions
+        }.getOrDefault(emptyList())
+        val allActions = standardActions + wearableActions
+        val replyAction = NotificationBridgeRepository.pickBestReplyAction(allActions)
+
+        // Ignore noisy persistent OS service banners unless they belong to WhatsApp or expose a live reply action
+        if (isOngoing && !isWhatsApp && !(isKnownMessaging && replyAction != null)) return
 
         val messagingStyle = runCatching {
             NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
@@ -82,7 +92,8 @@ class MurNotificationListenerService : NotificationListenerService() {
         val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().trim()
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().trim()
 
-        if (isWhatsApp && isSummary) {
+        // Avoid letting group summary banners (which usually lack RemoteInput) hide real replyable child notifications
+        if (isSummary && (isWhatsApp || (isKnownMessaging && replyAction == null))) {
             val hasChildInGroup = runCatching {
                 activeNotifications?.any { other ->
                     other.packageName == pkg &&
@@ -129,21 +140,17 @@ class MurNotificationListenerService : NotificationListenerService() {
         val appLabel = resolveAppLabel(pkg)
         val friendlyApp = NotificationBridgeRepository.friendlyAppName(pkg, appLabel)
 
-        val actionCount = NotificationCompat.getActionCount(notification)
-        var replyAction: NotificationCompat.Action? = null
         val quickActions = mutableListOf<BridgedNotificationAction>()
         val quickActionHandles = mutableMapOf<Int, NotificationCompat.Action>()
 
-        for (i in 0 until actionCount) {
-            val act = NotificationCompat.getAction(notification, i) ?: continue
-            val actTitle = act.title?.toString()?.trim().orEmpty().ifBlank { "Acción ${i + 1}" }
+        allActions.forEachIndexed { idx, act ->
+            val actTitle = act.title?.toString()?.trim().orEmpty().ifBlank { "Acción ${idx + 1}" }
             val hasRemoteInput = act.remoteInputs?.any { !it.resultKey.isNullOrBlank() } == true
-            if (hasRemoteInput && replyAction == null) {
-                replyAction = act
-                quickActions += BridgedNotificationAction(actionIndex = i, title = actTitle, isReply = true)
-            } else if (!hasRemoteInput && act.actionIntent != null) {
-                quickActions += BridgedNotificationAction(actionIndex = i, title = actTitle, isReply = false)
-                quickActionHandles[i] = act
+            if (act === replyAction) {
+                quickActions += BridgedNotificationAction(actionIndex = idx, title = actTitle, isReply = true)
+            } else if (!hasRemoteInput && act.actionIntent != null && idx < standardActions.size) {
+                quickActions += BridgedNotificationAction(actionIndex = idx, title = actTitle, isReply = false)
+                quickActionHandles[idx] = act
             }
         }
 
@@ -170,7 +177,7 @@ class MurNotificationListenerService : NotificationListenerService() {
             packageName = pkg,
             appName = friendlyApp,
             isWhatsApp = isWhatsApp,
-            isMessaging = messagingStyle != null || replyAction != null || isWhatsApp,
+            isMessaging = messagingStyle != null || replyAction != null || isKnownMessaging,
             sender = sender.ifBlank { rawTitle.ifBlank { friendlyApp } },
             conversationTitle = conversationTitle,
             title = rawTitle,

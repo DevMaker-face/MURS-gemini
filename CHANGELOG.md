@@ -5,6 +5,17 @@ El versionado sigue la regla `V X.Y.Z`:
 - **`+0.1.0` (Menor):** nueva implementación o mejora en funciones avanzadas.
 - **`+0.0.1` (Parche):** ajustes menores, interfaz o correcciones puntuales.
 
+## [1.3.0] — Build 4
+
+### Mejorado y corregido
+- **Puente de notificaciones y respuesta universal (`RemoteInput`):**
+  - Corrección del enrutamiento de herramientas (`fastToolSubsetNames`): ahora incluye `notifications_reply` (antes faltaba) y reconoce solicitudes para WhatsApp, Telegram, X (Twitter), TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y mensajes/comentarios en general.
+  - Soporte para acciones de respuesta tanto en la notificación principal como en `WearableExtender`, priorizando `RemoteInput` de texto libre (`allowFreeFormInput = true`), descartando intents nulos y marcando `SOURCE_FREE_FORM_INPUT` en Android 9+.
+  - Reconocimiento de 20+ apps de mensajería y redes sociales con alias cortos seguros (`wa`, `tg`, `x`, `tt`, `yt`, `ig`, `fb`, `sms`) evitando falsos positivos en búsquedas de 1–2 letras como `"x"`.
+  - Generalización de supresión de resúmenes de grupo sin `RemoteInput` para no ocultar banners individuales respondibles en apps conocidas.
+  - Nuevos filtros `messaging` y `replyable` en `notifications_list`, sugerencia contextual `"Responder en <App>"` y respaldo honesto hacia `notifications_action(action="open_app")` cuando una notificación concreta no expone respuesta directa.
+  - Pruebas unitarias de compatibilidad del puente de notificaciones (`NotificationBridgeCompatibilityTest`).
+
 ## [1.2.0] — Build 3
 
 ### Mejorado

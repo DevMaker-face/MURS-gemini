@@ -521,11 +521,11 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "notifications_list",
-            description = "Lista las notificaciones reales recibidas en el teléfono (incluyendo WhatsApp, mensajes, correos y alertas) con remitente, contenido completo, enlaces y acciones disponibles.",
+            description = "Lista las notificaciones reales recibidas en el teléfono (WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y cualquier otra app compatible) con remitente, contenido completo, enlaces, si admite respuesta directa (RemoteInput) y acciones disponibles.",
             parameters = mapOf(
                 "filter" to Schema.enumeration(
-                    values = listOf("all", "whatsapp", "unread"),
-                    description = "Filtrar por todas, solo WhatsApp o no leídas.",
+                    values = listOf("all", "whatsapp", "messaging", "replyable", "unread"),
+                    description = "Filtrar por todas, solo WhatsApp, apps de mensajería/sociales, solo respondibles directo (RemoteInput) o no leídas.",
                 ),
                 "limit" to Schema.integer(description = "Máximo de notificaciones a mostrar."),
             ),
@@ -533,9 +533,9 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "notifications_reply",
-            description = "Responde directamente un mensaje de WhatsApp u otra app de mensajería usando su notificación activa sin salir de MUR.",
+            description = "Responde directamente un mensaje o comentario desde la notificación activa de WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Messenger, Discord, Signal, SMS o cualquier app compatible que exponga respuesta directa (RemoteInput), sin salir de MUR. Si la notificación no expone RemoteInput (canReply=no), informa con honestidad y ofrece abrirla con notifications_action(action=\"open_app\").",
             parameters = mapOf(
-                "target" to Schema.string(description = "ID de la notificación o nombre del contacto/conversación."),
+                "target" to Schema.string(description = "ID de la notificación, nombre del contacto/conversación o app/alias (ej. whatsapp, telegram, x, tiktok, youtube, instagram)."),
                 "message" to Schema.string(description = "Texto exacto de respuesta a enviar."),
             ),
             optionalParameters = emptyList(),
@@ -2833,6 +2833,8 @@ class MurTools(
         }
         val filtered = when (filter.lowercase()) {
             "whatsapp" -> all.filter { it.isWhatsApp }
+            "messaging" -> all.filter { it.isMessaging }
+            "replyable" -> all.filter { it.canReply }
             "unread" -> all.filter { !it.isReadByMur }
             else -> all
         }.take(limit.coerceIn(1, 20))
@@ -3274,7 +3276,18 @@ class MurTools(
                 ) {
                     addAll(listOf("video_play", "video_control"))
                 }
-                if ("notific" in lower || "whatsapp" in lower) addAll(listOf("notifications_list", "notifications_action"))
+                val hasMessagingHint =
+                    listOf(
+                        "notific", "whatsapp", "whats", "telegram", "signal", "discord",
+                        "instagram", "messenger", "facebook", "tiktok", "twitter", "youtube",
+                        "comentario", "linkedin", "threads", "bluesky", "reddit", "slack",
+                        "teams", "sms", "outlook", "mensaje", "inbox", "responde", "responder",
+                        "contesta", "contestar", "chat", "bandeja",
+                    ).any { it in lower } ||
+                        Regex("\\b(en x|de x|dm|dms|wa|tg|tt|yt|ig|fb)\\b").containsMatchIn(lower)
+                if (hasMessagingHint) {
+                    addAll(listOf("notifications_list", "notifications_reply", "notifications_action"))
+                }
                 if ("enjambre" in lower || "swarm" in lower || "bloque" in lower || "mur cercano" in lower ||
                     "otro mur" in lower || "par cercano" in lower
                 ) {

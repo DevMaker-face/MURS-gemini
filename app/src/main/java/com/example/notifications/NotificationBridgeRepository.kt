@@ -248,15 +248,63 @@ object NotificationBridgeRepository {
         if (list.isEmpty()) return null
         val q = idOrQuery.trim()
         if (q.isEmpty()) return list.firstOrNull()
+        val ql = q.lowercase()
         return list.firstOrNull { it.id.equals(q, ignoreCase = true) }
             ?: list.firstOrNull { it.sender.equals(q, ignoreCase = true) || it.conversationTitle.equals(q, ignoreCase = true) }
-            ?: list.firstOrNull {
-                it.sender.contains(q, ignoreCase = true) ||
-                    it.conversationTitle.contains(q, ignoreCase = true) ||
-                    it.appName.contains(q, ignoreCase = true) ||
-                    it.content.contains(q, ignoreCase = true)
+            ?: list.firstOrNull { matchesAppAlias(it, ql) }
+            ?: if (ql.length <= 2) {
+                val wordRegex = Regex("\\b${Regex.escape(ql)}\\b", RegexOption.IGNORE_CASE)
+                list.firstOrNull {
+                    wordRegex.containsMatchIn(it.appName) ||
+                        wordRegex.containsMatchIn(it.sender) ||
+                        wordRegex.containsMatchIn(it.conversationTitle)
+                }
+            } else {
+                list.firstOrNull {
+                    it.sender.contains(q, ignoreCase = true) ||
+                        it.conversationTitle.contains(q, ignoreCase = true) ||
+                        it.appName.contains(q, ignoreCase = true) ||
+                        it.content.contains(q, ignoreCase = true)
+                }
             }
     }
+
+    internal fun matchesAppAlias(item: BridgedNotification, rawQuery: String): Boolean {
+        val q = rawQuery.trim().lowercase()
+        if (q.isEmpty()) return false
+        val pkg = item.packageName.lowercase()
+        val app = item.appName.lowercase()
+        if (app == q) return true
+        val targetPackages = APP_ALIASES[q] ?: return false
+        return pkg in targetPackages
+    }
+
+    internal fun pickBestReplyAction(
+        actions: List<NotificationCompat.Action>,
+    ): NotificationCompat.Action? {
+        val candidates = actions.filter { act ->
+            act.actionIntent != null &&
+                act.remoteInputs?.any { !it.resultKey.isNullOrBlank() } == true
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.maxByOrNull { act ->
+            val hasFreeForm = act.remoteInputs?.any {
+                !it.resultKey.isNullOrBlank() && it.allowFreeFormInput
+            } == true
+            val title = act.title?.toString()?.lowercase().orEmpty()
+            val titleScore = when {
+                REPLY_ACTION_KEYWORDS.any { it in title } -> 2
+                else -> 0
+            }
+            (if (hasFreeForm) 10 else 0) + titleScore
+        }
+    }
+
+    internal fun pickBestFreeFormRemoteInput(
+        remoteInputs: Array<androidx.core.app.RemoteInput>,
+    ): androidx.core.app.RemoteInput? =
+        remoteInputs.firstOrNull { !it.resultKey.isNullOrBlank() && it.allowFreeFormInput }
+            ?: remoteInputs.firstOrNull { !it.resultKey.isNullOrBlank() }
 
     fun sendRemoteInputReply(
         context: Context,
@@ -272,13 +320,18 @@ object NotificationBridgeRepository {
         val handles = runtimeHandles[item.id]
             ?: return Result.failure(IllegalStateException("La notificación ya expiró o fue cerrada."))
         val action = handles.replyAction
-            ?: return Result.failure(IllegalStateException("${item.appName} no admite respuesta rápida en esta notificación."))
+            ?: return Result.failure(
+                IllegalStateException(
+                    "${item.appName} no expone respuesta directa (RemoteInput) en esta notificación. " +
+                        "Puedes abrirla con notifications_action(action=\"open_app\") para responder dentro de la app."
+                )
+            )
         val remoteInputs = action.remoteInputs
         if (remoteInputs.isNullOrEmpty()) {
             return Result.failure(IllegalStateException("Esta notificación no tiene campo de respuesta directa."))
         }
 
-        val targetInput = remoteInputs.firstOrNull { it.resultKey.isNotBlank() }
+        val targetInput = pickBestFreeFormRemoteInput(remoteInputs)
             ?: return Result.failure(IllegalStateException("No se encontró clave de texto en RemoteInput."))
 
         return runCatching {
@@ -287,13 +340,19 @@ object NotificationBridgeRepository {
                 putCharSequence(targetInput.resultKey, cleanReply)
             }
             androidx.core.app.RemoteInput.addResultsToIntent(remoteInputs, fillIntent, bundle)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                androidx.core.app.RemoteInput.setResultsSource(
+                    fillIntent,
+                    androidx.core.app.RemoteInput.SOURCE_FREE_FORM_INPUT,
+                )
+            }
             val actionIntent = action.actionIntent
                 ?: throw IllegalStateException("La acción de respuesta ya no tiene PendingIntent.")
             actionIntent.send(context.applicationContext, 0, fillIntent)
             markReadByMur(item.id)
             "Respuesta enviada a ${item.displayOrigin} en ${item.appName}: \"$cleanReply\""
         }.onFailure { err ->
-            Log.w(TAG, "RemoteInput reply failed for ${item.id}", err)
+            Log.w(TAG, "RemoteInput reply failed for ${item.id} (${item.packageName})", err)
         }
     }
 
@@ -458,7 +517,7 @@ object NotificationBridgeRepository {
             val contactHint = learnedTraits.firstOrNull {
                 sender.contains(it.subject, ignoreCase = true)
             }
-            val label = if (isWhatsApp) "Responder WhatsApp" else "Responder"
+            val label = if (isWhatsApp) "Responder WhatsApp" else "Responder en $appName"
             val hint = contactHint?.let { " (${it.detail.take(40)})" }.orEmpty()
             suggestions += SuggestedNotificationAction(
                 id = "reply",
@@ -548,20 +607,90 @@ object NotificationBridgeRepository {
         return suggestions.take(4)
     }
 
+    private val REPLY_ACTION_KEYWORDS = listOf(
+        "responder", "reply", "contestar", "mensaje", "message", "comentar", "comment", "chat", "send", "enviar",
+    )
+
+    private val KNOWN_MESSAGING_LABELS: Map<String, String> = mapOf(
+        "com.whatsapp" to "WhatsApp",
+        "com.whatsapp.w4b" to "WhatsApp Business",
+        "org.telegram.messenger" to "Telegram",
+        "org.telegram.messenger.web" to "Telegram",
+        "org.thunderdog.challegram" to "Telegram X",
+        "org.telegram.plus" to "Telegram Plus",
+        "com.twitter.android" to "X",
+        "com.zhiliaoapp.musically" to "TikTok",
+        "com.ss.android.ugc.trill" to "TikTok",
+        "com.zhiliaoapp.musically.go" to "TikTok Lite",
+        "com.google.android.youtube" to "YouTube",
+        "com.google.android.apps.youtube.creator" to "YouTube Studio",
+        "com.instagram.android" to "Instagram",
+        "com.instagram.barcelona" to "Threads",
+        "com.facebook.orca" to "Messenger",
+        "com.facebook.mlite" to "Messenger Lite",
+        "com.facebook.katana" to "Facebook",
+        "com.discord" to "Discord",
+        "org.thoughtcrime.securesms" to "Signal",
+        "com.snapchat.android" to "Snapchat",
+        "com.linkedin.android" to "LinkedIn",
+        "com.slack" to "Slack",
+        "com.microsoft.teams" to "Teams",
+        "com.reddit.frontpage" to "Reddit",
+        "xyz.blueskyweb.app" to "Bluesky",
+        "com.google.android.apps.messaging" to "Mensajes",
+        "com.samsung.android.messaging" to "Mensajes",
+        "com.google.android.gm" to "Gmail",
+        "com.microsoft.office.outlook" to "Outlook",
+    )
+
+    private val APP_ALIASES: Map<String, Set<String>> = mapOf(
+        "wa" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "whatsapp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "tg" to setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus"),
+        "telegram" to setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus"),
+        "x" to setOf("com.twitter.android"),
+        "twitter" to setOf("com.twitter.android"),
+        "tt" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"),
+        "tiktok" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"),
+        "yt" to setOf("com.google.android.youtube", "com.google.android.apps.youtube.creator"),
+        "youtube" to setOf("com.google.android.youtube", "com.google.android.apps.youtube.creator"),
+        "ig" to setOf("com.instagram.android"),
+        "instagram" to setOf("com.instagram.android"),
+        "threads" to setOf("com.instagram.barcelona"),
+        "fb" to setOf("com.facebook.orca", "com.facebook.mlite", "com.facebook.katana"),
+        "messenger" to setOf("com.facebook.orca", "com.facebook.mlite"),
+        "discord" to setOf("com.discord"),
+        "signal" to setOf("org.thoughtcrime.securesms"),
+        "snapchat" to setOf("com.snapchat.android"),
+        "linkedin" to setOf("com.linkedin.android"),
+        "slack" to setOf("com.slack"),
+        "teams" to setOf("com.microsoft.teams"),
+        "reddit" to setOf("com.reddit.frontpage"),
+        "bluesky" to setOf("xyz.blueskyweb.app"),
+        "sms" to setOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
+        "mensajes" to setOf("com.google.android.apps.messaging", "com.samsung.android.messaging"),
+        "gmail" to setOf("com.google.android.gm"),
+        "outlook" to setOf("com.microsoft.office.outlook"),
+    )
+
     fun isWhatsAppPackage(packageName: String): Boolean =
         packageName == "com.whatsapp" || packageName == "com.whatsapp.w4b"
 
+    fun isKnownMessagingPackage(packageName: String): Boolean {
+        val pkg = packageName.trim().lowercase()
+        return pkg in KNOWN_MESSAGING_LABELS
+    }
+
     fun friendlyAppName(packageName: String, resolvedLabel: String?): String {
+        val lowerPkg = packageName.trim().lowercase()
+        KNOWN_MESSAGING_LABELS[lowerPkg]?.let { known ->
+            // Prefer canonical short label for X (often still reported as "X" / "Twitter")
+            if (lowerPkg == "com.twitter.android") return known
+            val clean = resolvedLabel?.trim().orEmpty()
+            return if (clean.isNotEmpty() && !clean.equals(packageName, ignoreCase = true)) clean else known
+        }
         val clean = resolvedLabel?.trim().orEmpty()
         if (clean.isNotEmpty() && !clean.equals(packageName, ignoreCase = true)) return clean
-        return when (packageName) {
-            "com.whatsapp" -> "WhatsApp"
-            "com.whatsapp.w4b" -> "WhatsApp Business"
-            "org.telegram.messenger" -> "Telegram"
-            "com.google.android.gm" -> "Gmail"
-            "com.instagram.android" -> "Instagram"
-            "com.google.android.apps.messaging" -> "Mensajes"
-            else -> packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
-        }
+        return packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
     }
 }
