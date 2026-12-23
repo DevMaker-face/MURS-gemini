@@ -142,6 +142,7 @@ fun InspectorSheet(
     visualAwareness: VisualAwarenessState = VisualAwarenessState(),
     onToggleCameraAwareness: (Boolean) -> Unit = {},
     onSelectCameraInterval: (Int) -> Unit = {},
+    onSelectCameraGazeSeconds: (Int) -> Unit = {},
     onSelectCameraLens: (CameraLensPreference) -> Unit = {},
     onLookWithCameraNow: () -> Unit = {},
     storageReport: StorageReport? = null,
@@ -248,6 +249,7 @@ fun InspectorSheet(
                     visualAwareness = visualAwareness,
                     onToggleCameraAwareness = onToggleCameraAwareness,
                     onSelectCameraInterval = onSelectCameraInterval,
+                    onSelectCameraGazeSeconds = onSelectCameraGazeSeconds,
                     onSelectCameraLens = onSelectCameraLens,
                     onLookWithCameraNow = onLookWithCameraNow,
                     resourceStatusText = resourceStatusText,
@@ -300,6 +302,7 @@ private fun MoodTabContent(
     visualAwareness: VisualAwarenessState,
     onToggleCameraAwareness: (Boolean) -> Unit,
     onSelectCameraInterval: (Int) -> Unit,
+    onSelectCameraGazeSeconds: (Int) -> Unit,
     onSelectCameraLens: (CameraLensPreference) -> Unit,
     onLookWithCameraNow: () -> Unit,
     resourceStatusText: String,
@@ -369,6 +372,7 @@ private fun MoodTabContent(
                 state = visualAwareness,
                 onToggleEnabled = onToggleCameraAwareness,
                 onSelectInterval = onSelectCameraInterval,
+                onSelectGazeSeconds = onSelectCameraGazeSeconds,
                 onSelectLens = onSelectCameraLens,
                 onLookNow = onLookWithCameraNow,
             )
@@ -1688,6 +1692,7 @@ private fun VisualAwarenessCard(
     state: VisualAwarenessState,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectInterval: (Int) -> Unit,
+    onSelectGazeSeconds: (Int) -> Unit,
     onSelectLens: (CameraLensPreference) -> Unit,
     onLookNow: () -> Unit,
 ) {
@@ -1797,6 +1802,41 @@ private fun VisualAwarenessCard(
                                 text = "${mins}m",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (selected) CopperHot else Bone,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "SEGUIMIENTO INTELIGENTE POR PRESENCIA",
+                style = MaterialTheme.typography.labelSmall,
+                color = Muted,
+                fontSize = 10.sp,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CameraAttentionPolicy.ALLOWED_GAZE_INTERVALS_SECONDS.forEach { secs ->
+                    val selected = kotlin.math.abs(state.gazeIntervalSeconds - secs) <= 4
+                    Surface(
+                        onClick = { onSelectGazeSeconds(secs) },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) Aqua.copy(alpha = 0.2f) else Ink2,
+                        border = BorderStroke(1.dp, if (selected) Aqua else Line),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("camera_gaze_sec_$secs"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${secs}s",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (selected) Aqua else Bone,
                             )
                         }
                     }

@@ -416,11 +416,13 @@ class OpenAiCompatibleClient(
         history: List<ChatMessage>,
         userText: String,
         toolsJson: JSONArray,
-        maxRounds: Int = 10,
+        maxRounds: Int = 12,
         onToolsUnsupported: (() -> Unit)? = null,
         onToolExecuted: suspend (name: String, args: Map<String, JsonElement>) -> String,
         /** Añade la herramienta de cierre explícito mur_reply (turno cerrado sólo por tool call). */
         replyToolEnabled: Boolean = false,
+        /** Permite rotar a otra API key válida en mitad del turno ante 429/cuota/401/5xx sin perder las rondas previas. */
+        onRetryableKeyRotate: ((failedKey: String, httpCode: Int, errorBody: String) -> String?)? = null,
     ): ChatCompletionOutcome = withContext(Dispatchers.IO) {
         val normalized = normalizeBaseUrl(baseUrl)
         if (normalized.isBlank()) {
@@ -430,8 +432,8 @@ class OpenAiCompatibleClient(
         if (cleanModel.isBlank()) {
             throw IllegalArgumentException("Selecciona un modelo en el menú desplegable primero.")
         }
-        val cleanKey = normalizeApiKey(apiKey)
-        if (cleanKey.isBlank() && !isLocalBaseUrl(normalized)) {
+        var activeKey = normalizeApiKey(apiKey)
+        if (activeKey.isBlank() && !isLocalBaseUrl(normalized)) {
             throw IllegalArgumentException("Falta una API Key válida para este proveedor externo. Agrégala en Ajustes o cambia al cerebro Gemini.")
         }
 
@@ -480,7 +482,19 @@ class OpenAiCompatibleClient(
             }
 
             var resp = withTurnTimeout {
-                executePost(endpoint, cleanKey, payload.toString())
+                executePost(endpoint, activeKey, payload.toString())
+            }
+            var keyRotations = 0
+            while (resp.code !in 200..299 && keyRotations < 4 && onRetryableKeyRotate != null &&
+                (resp.code == 429 || resp.code == 401 || resp.code == 403 || resp.code in 500..599)
+            ) {
+                val nextKey = onRetryableKeyRotate(activeKey, resp.code, resp.body)?.let(::normalizeApiKey)
+                if (nextKey.isNullOrBlank() || nextKey == activeKey) break
+                activeKey = nextKey
+                keyRotations++
+                resp = withTurnTimeout {
+                    executePost(endpoint, activeKey, payload.toString())
+                }
             }
 
             if (forcedAction && resp.code in 400..422) {
@@ -488,7 +502,7 @@ class OpenAiCompatibleClient(
                 forcedAction = false
                 payload.put("tool_choice", "auto")
                 resp = withTurnTimeout {
-                    executePost(endpoint, cleanKey, payload.toString())
+                    executePost(endpoint, activeKey, payload.toString())
                 }
             }
 
@@ -500,7 +514,7 @@ class OpenAiCompatibleClient(
                     remove("tool_choice")
                 }
                 resp = withTurnTimeout {
-                    executePost(endpoint, cleanKey, payloadNoTools.toString())
+                    executePost(endpoint, activeKey, payloadNoTools.toString())
                 }
             }
 
@@ -707,7 +721,7 @@ class OpenAiCompatibleClient(
                 put("max_tokens", 1500)
             }
             val summaryResp = runCatching {
-                withTurnTimeout { executePost(endpoint, cleanKey, summaryPayload.toString()) }
+                withTurnTimeout { executePost(endpoint, activeKey, summaryPayload.toString()) }
             }.getOrNull()
             if (summaryResp != null && summaryResp.code in 200..299) {
                 val summaryMsg = JSONObject(summaryResp.body).optJSONArray("choices")

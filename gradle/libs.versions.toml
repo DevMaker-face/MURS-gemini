@@ -16,6 +16,7 @@ googleid = "1.1.1"
 rhino = "1.7.15"
 jsch = "2.28.9"
 filament = "1.75.1"
+litertLm = "0.20.1"
 junit = "4.13.2"
 robolectric = "4.16.1"
 androidxTestCore = "1.6.1"
@@ -53,6 +54,7 @@ jsch = { group = "com.github.mwiede", name = "jsch", version.ref = "jsch" }
 filament-android = { group = "com.google.android.filament", name = "filament-android", version.ref = "filament" }
 filament-gltfio = { group = "com.google.android.filament", name = "gltfio-android", version.ref = "filament" }
 filament-utils = { group = "com.google.android.filament", name = "filament-utils-android", version.ref = "filament" }
+litertlm-android = { group = "com.google.ai.edge.litertlm", name = "litertlm-android", version.ref = "litertLm" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 androidx-test-core = { group = "androidx.test", name = "core-ktx", version.ref = "androidxTestCore" }

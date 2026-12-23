@@ -151,6 +151,87 @@
         "dataB64",
         "createdAt"
       ]
+    },
+    "CircleDirectoryEntry": {
+      "title": "Circle Directory Entry",
+      "description": "Opt-in public professional MUR directory card with zero PII (strictly public headline, zone, skills summary, and cryptographic invite card). Client submits FieldValue.serverTimestamp() for createdAt and updatedAt.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Authenticated Firebase Auth UID of the owner."
+        },
+        "peerId": {
+          "type": "string",
+          "description": "Public MUR peer identifier."
+        },
+        "murName": {
+          "type": "string",
+          "description": "Public MUR name."
+        },
+        "publicDisplayName": {
+          "type": "string",
+          "description": "Public non-PII user display name or alias."
+        },
+        "headline": {
+          "type": "string",
+          "description": "Public professional headline."
+        },
+        "zoneOrCity": {
+          "type": "string",
+          "description": "General city or zone."
+        },
+        "skillsSummary": {
+          "type": "string",
+          "description": "Bounded summary of skills and offered services without PII."
+        },
+        "sigPublicKey": {
+          "type": "string",
+          "description": "Base64 X.509 DER ECDSA P-256 public key."
+        },
+        "kaPublicKey": {
+          "type": "string",
+          "description": "Base64 X.509 DER ECDH P-256 public key."
+        },
+        "fingerprint": {
+          "type": "string",
+          "description": "Public key SHA-256 fingerprint."
+        },
+        "inviteCard": {
+          "type": "string",
+          "description": "Compact mur-card://v1/ invite token for TOFU/SAS verification."
+        },
+        "discoverable": {
+          "type": "boolean",
+          "description": "Opt-in flag indicating visibility in directory queries."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Update timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "peerId",
+        "murName",
+        "publicDisplayName",
+        "headline",
+        "zoneOrCity",
+        "skillsSummary",
+        "sigPublicKey",
+        "kaPublicKey",
+        "fingerprint",
+        "inviteCard",
+        "discoverable",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -171,6 +252,12 @@
         "$ref": "#/entities/SwarmInboxPacket"
       },
       "description": "E2EE Swarm relay mailbox: authenticated senders may create bounded ciphertext packets; only the inbox owner can read, list, and delete them."
+    },
+    "/circle_directory/{peerId}": {
+      "schema": {
+        "$ref": "#/entities/CircleDirectoryEntry"
+      },
+      "description": "Opt-in public professional directory of MUR peers (strictly non-PII). Readable by signed-in users only when discoverable == true or owned by requester."
     }
   }
 }

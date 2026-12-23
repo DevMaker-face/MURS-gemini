@@ -1,9 +1,11 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -64,6 +66,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -626,13 +631,13 @@ private fun PresentationDocumentPane(
             }
         }
 
-        if (presentation.sourceLabel.isNotBlank() || presentation.filePath.isNotBlank()) {
+        if (presentation.sourceLabel.isNotBlank() || presentation.filePath.isNotBlank() || presentation.embeddedImageCount > 0) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(
                     imageVector = if (slides.size > 1) Icons.Filled.Slideshow else Icons.Filled.Description,
@@ -646,11 +651,28 @@ private fun PresentationDocumentPane(
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (presentation.embeddedImageCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Aqua.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, Aqua.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = "${if (presentation.verifiedOffline) "✓ Offline" else "Incrustadas"} · ${presentation.embeddedImageCount} img",
+                            color = Aqua,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
             }
         }
 
-        if (activeBody.isBlank()) {
+        val activeStructured = presentation.structuredSlides.getOrNull(safeIndex)
+        if (activeBody.isBlank() && (activeStructured == null || activeStructured.embeddedImages.isEmpty())) {
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -707,9 +729,31 @@ private fun PresentationDocumentPane(
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(scrollState),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                activeStructured?.embeddedImages?.forEach { img ->
+                    EmbeddedSlideImageCard(
+                        localPath = img.localPath,
+                        alt = img.alt,
+                        origin = img.origin,
+                    )
+                }
                 MarkdownLiteBlock(text = activeBody)
+                if (presentation.verificationNote.isNotBlank() && safeIndex == (slides.lastIndex.coerceAtLeast(0))) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Ink,
+                        border = BorderStroke(1.dp, Aqua.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = presentation.verificationNote,
+                            color = Muted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -924,3 +968,68 @@ private fun stripOuterCodeFence(raw: String): String {
     }
     return raw.trim()
 }
+
+@Composable
+private fun EmbeddedSlideImageCard(
+    localPath: String,
+    alt: String,
+    origin: String,
+) {
+    var bitmap by remember(localPath) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(localPath) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val f = java.io.File(localPath)
+                if (!f.isFile) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 768) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeFile(f.absolutePath, opts)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
+    val loaded = bitmap ?: return
+    val originLabel = when (origin.lowercase()) {
+        "wikimedia" -> "Wikimedia · incrustada"
+        "downloaded" -> "Descargada · incrustada"
+        "local" -> "Archivo local"
+        else -> "Visual generado"
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 160.dp, max = 260.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Ink)
+            .border(1.dp, Line, RoundedCornerShape(14.dp)),
+    ) {
+        Image(
+            bitmap = loaded,
+            contentDescription = alt.ifBlank { "Imagen de la diapositiva" },
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Ink.copy(alpha = 0.78f),
+            border = BorderStroke(1.dp, Aqua.copy(alpha = 0.35f)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(8.dp),
+        ) {
+            Text(
+                text = originLabel,
+                color = Bone,
+                fontSize = 10.sp,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
+        }
+    }
+}
+

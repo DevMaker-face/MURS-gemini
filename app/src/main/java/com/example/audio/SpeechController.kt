@@ -47,6 +47,7 @@ internal data class SystemVoiceDescriptor(
     val languageTag: String,
     val isNetwork: Boolean,
     val isInstalled: Boolean,
+    val quality: Int = 300,
 )
 
 class SpeechController(
@@ -168,6 +169,7 @@ class SpeechController(
                 languageTag = v.locale?.toLanguageTag().orEmpty(),
                 isNetwork = v.isNetworkConnectionRequired,
                 isInstalled = !notInstalled,
+                quality = v.quality,
             )
         }
         val pickedName = pickBestSystemVoiceName(descriptors, voice)
@@ -574,7 +576,14 @@ class SpeechController(
             }
 
             val pool = exactLocaleMatches.ifEmpty { preferLocal }
-                .sortedBy { it.name.lowercase() }
+                .sortedWith(
+                    compareByDescending<SystemVoiceDescriptor> { it.quality }
+                        .thenByDescending { desc ->
+                            val l = desc.name.lowercase()
+                            if ("neural" in l || "natural" in l || "wavenet" in l || "hq" in l) 1 else 0
+                        }
+                        .thenBy { it.name.lowercase() },
+                )
 
             val localVoiceOptions = VoiceOption.entries.filter { !it.isGeminiNative }
             val slot = localVoiceOptions.indexOf(voice).coerceAtLeast(0)

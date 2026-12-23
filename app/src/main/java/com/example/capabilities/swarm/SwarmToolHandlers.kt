@@ -63,6 +63,14 @@ object SwarmToolHandlers {
                     hub.sendWorkspaceFile(peerId = peerId, relativePath = path, note = note)
                 }
             }
+            "introduce", "presentar" -> {
+                if (peerId.isBlank() || name.isBlank()) {
+                    "Indica peer_id (destinatario aprobado) y name (peer_id del MUR aprobado a presentar)."
+                } else {
+                    hub.introducePeer(targetPeerId = peerId, recommendedPeerId = name, note = message)
+                }
+            }
+            "relationships", "relaciones", "memoria_pares" -> hub.describeRelationships()
             else -> hub.peerAction(
                 action = cleanAction,
                 peerId = peerId,

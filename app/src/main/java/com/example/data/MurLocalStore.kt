@@ -90,10 +90,12 @@ class MurLocalStore(private val context: Context) {
     private val keyBrain = stringPreferencesKey("brain_mode")
     private val keyMood = stringPreferencesKey("mood_state")
     private val keyGeminiApiKey = stringPreferencesKey("gemini_api_key")
+    private val keyGeminiExtraApiKeys = stringPreferencesKey("gemini_extra_api_keys")
     private val keyGeminiModel = stringPreferencesKey("gemini_selected_model")
     private val keyGeminiModels = stringPreferencesKey("gemini_available_models")
     private val keyOpenAiBaseUrl = stringPreferencesKey("openai_base_url")
     private val keyOpenAiApiKey = stringPreferencesKey("openai_api_key")
+    private val keyOpenAiExtraApiKeys = stringPreferencesKey("openai_extra_api_keys")
     private val keyOpenAiModel = stringPreferencesKey("openai_selected_model")
     private val keyOpenAiModels = stringPreferencesKey("openai_available_models")
     private val keyNotifSettings = stringPreferencesKey("notif_bridge_settings")
@@ -125,6 +127,16 @@ class MurLocalStore(private val context: Context) {
             runCatching { json.decodeFromString<List<String>>(rawGeminiModels) }.getOrDefault(emptyList())
         } else emptyList()
 
+        val rawGeminiExtraKeys = prefs[keyGeminiExtraApiKeys].orEmpty()
+        val parsedGeminiExtraKeys = if (rawGeminiExtraKeys.isNotBlank()) {
+            runCatching { json.decodeFromString<List<String>>(rawGeminiExtraKeys) }.getOrDefault(emptyList())
+        } else emptyList()
+
+        val rawOpenAiExtraKeys = prefs[keyOpenAiExtraApiKeys].orEmpty()
+        val parsedOpenAiExtraKeys = if (rawOpenAiExtraKeys.isNotBlank()) {
+            runCatching { json.decodeFromString<List<String>>(rawOpenAiExtraKeys) }.getOrDefault(emptyList())
+        } else emptyList()
+
         val rawAvatar = AvatarPersona.entries.firstOrNull { it.id == prefs[keyAvatar] } ?: AvatarPersona.AVATURN
         MurUserPrefs(
             voice = VoiceOption.entries.firstOrNull { it.id == prefs[keyVoice] } ?: VoiceOption.GEMINI_AOEDE,
@@ -136,12 +148,14 @@ class MurLocalStore(private val context: Context) {
                 apiKey = prefs[keyGeminiApiKey].orEmpty(),
                 selectedModel = prefs[keyGeminiModel]?.takeIf { it.isNotBlank() } ?: GeminiApiConfig.DEFAULT_GEMINI_MODEL,
                 availableModels = parsedGeminiModels,
+                extraApiKeys = parsedGeminiExtraKeys,
             ),
             openAiConfig = OpenAiApiConfig(
                 baseUrl = prefs[keyOpenAiBaseUrl]?.takeIf { it.isNotBlank() } ?: OpenAiApiConfig.DEFAULT_NVIDIA_BASE_URL,
                 apiKey = prefs[keyOpenAiApiKey].orEmpty(),
                 selectedModel = prefs[keyOpenAiModel].orEmpty(),
                 availableModels = parsedModels,
+                extraApiKeys = parsedOpenAiExtraKeys,
             ),
             notificationSettings = parsedNotif,
         )
@@ -173,6 +187,13 @@ class MurLocalStore(private val context: Context) {
         }
     }
 
+    suspend fun saveGeminiExtraApiKeys(keys: List<String>) {
+        val clean = com.example.capabilities.models.ApiKeyPoolManager.normalizeKeyList(keys)
+        context.murDataStore.edit { prefs ->
+            prefs[keyGeminiExtraApiKeys] = json.encodeToString(clean)
+        }
+    }
+
     suspend fun saveGeminiModels(models: List<String>, selectedModel: String) {
         context.murDataStore.edit { prefs ->
             prefs[keyGeminiModels] = json.encodeToString(models)
@@ -190,6 +211,13 @@ class MurLocalStore(private val context: Context) {
         context.murDataStore.edit { prefs ->
             prefs[keyOpenAiBaseUrl] = baseUrl.trim().ifBlank { OpenAiApiConfig.DEFAULT_NVIDIA_BASE_URL }
             prefs[keyOpenAiApiKey] = apiKey.trim()
+        }
+    }
+
+    suspend fun saveOpenAiExtraApiKeys(keys: List<String>) {
+        val clean = com.example.capabilities.models.ApiKeyPoolManager.normalizeKeyList(keys)
+        context.murDataStore.edit { prefs ->
+            prefs[keyOpenAiExtraApiKeys] = json.encodeToString(clean)
         }
     }
 
@@ -234,7 +262,13 @@ class MurLocalStore(private val context: Context) {
         writeTasks(tasks)
     }
 
-    fun createTask(title: String, description: String = "", acceptance: String = "", auto: Boolean = false): MurTask {
+    fun createTask(
+        title: String,
+        description: String = "",
+        acceptance: String = "",
+        auto: Boolean = false,
+        planJson: String = "",
+    ): MurTask {
         val list = readTasks().toMutableList()
         val task = MurTask(
             id = "t_${java.lang.Long.toString(System.currentTimeMillis(), 36)}",
@@ -244,13 +278,23 @@ class MurLocalStore(private val context: Context) {
             status = "todo",
             auto = auto,
             createdAt = Instant.now().toString(),
+            planJson = planJson,
         )
         list += task
         writeTasks(list)
         return task
     }
 
-    fun updateTask(id: String, status: String? = null, note: String? = null, auto: Boolean? = null): MurTask? {
+    fun updateTask(
+        id: String,
+        status: String? = null,
+        note: String? = null,
+        auto: Boolean? = null,
+        planJson: String? = null,
+        blockerReason: String? = null,
+        verified: Boolean? = null,
+        result: String? = null,
+    ): MurTask? {
         val list = readTasks().toMutableList()
         val cleanQuery = id.trim()
         val idx = list.indexOfFirst { it.id.equals(cleanQuery, ignoreCase = true) }
@@ -269,6 +313,7 @@ class MurLocalStore(private val context: Context) {
             when (raw) {
                 "pendiente", "abierta", "por hacer", "todo" -> "todo"
                 "en progreso", "en_progreso", "haciendo", "doing", "in_progress" -> "doing"
+                "bloqueada", "blocked", "pausa", "en pausa" -> "blocked"
                 "hecha", "completada", "terminada", "listo", "lista", "done", "completed" -> "done"
                 else -> raw.takeIf { it.isNotBlank() }
             }
@@ -277,6 +322,10 @@ class MurLocalStore(private val context: Context) {
             status = normalizedStatus ?: old.status,
             auto = auto ?: old.auto,
             notes = updatedNotes,
+            planJson = planJson ?: old.planJson,
+            blockerReason = blockerReason ?: old.blockerReason,
+            verified = verified ?: old.verified,
+            result = result ?: old.result,
         )
         list[idx] = updated
         writeTasks(list)
@@ -286,7 +335,10 @@ class MurLocalStore(private val context: Context) {
     fun taskDigest(limit: Int = 8): String {
         val pending = readTasks().filter { it.status != "done" }.takeLast(limit)
         if (pending.isEmpty()) return ""
-        return pending.joinToString("\n") { "${it.id} [${it.status}] ${it.title}" }
+        return pending.joinToString("\n") { t ->
+            val extra = if (t.blockerReason.isNotBlank()) " (bloqueo: ${t.blockerReason.take(60)})" else ""
+            "${t.id} [${t.status}] ${t.title}$extra"
+        }
     }
 
     // --- Memory (documentos Markdown vivos, Fase 3.4) ---
@@ -315,7 +367,7 @@ class MurLocalStore(private val context: Context) {
         if (fromDocs.isNotEmpty()) return fromDocs
         // Respaldo: memoria anterior por líneas (datos existentes antes de la migración).
         if (!memoryFile.exists()) return emptyList()
-        return memoryFile.readLines().filter { it.isNotBlank() }.takeLast(limit.coerceIn(1, 60))
+        return memoryFile.readLines().filter { it.isNotBlank() }.takeLast(limit.coerceIn(1, 150))
     }
 
     fun memoryDigest(limit: Int = 12): String = readMemoryLines(limit).joinToString("\n")

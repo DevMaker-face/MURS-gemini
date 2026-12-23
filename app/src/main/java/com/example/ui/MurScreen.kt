@@ -139,6 +139,7 @@ fun MurScreen(
     val subAgents by viewModel.subAgents.collectAsStateWithLifecycle()
     val clusterHealth by viewModel.clusterHealth.collectAsStateWithLifecycle()
     val clusterProbing by viewModel.clusterProbing.collectAsStateWithLifecycle()
+    val localLlmState by viewModel.localLlmState.collectAsStateWithLifecycle()
     val mailboxMessages by viewModel.mailboxMessages.collectAsStateWithLifecycle()
     val contextSnapshot by viewModel.contextSnapshot.collectAsStateWithLifecycle()
     val sleepState by viewModel.sleepState.collectAsStateWithLifecycle()
@@ -189,6 +190,13 @@ fun MurScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) viewModel.addCustomAvatarFromUri(uri)
+    }
+
+    // Selector de archivos sin permisos amplios para importar un modelo local .litertlm.
+    val localModelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.importLocalModel(uri)
     }
 
     // Selector cero-permisos (SAF) para compartir documentos con MUR.
@@ -744,6 +752,16 @@ fun MurScreen(
             clusterHealth = clusterHealth,
             clusterProbing = clusterProbing,
             onProbeClusterHealth = { viewModel.probeClusterHealth(forceCatalog = true) },
+            localLlmState = localLlmState,
+            onSelectLocalModel = viewModel::selectLocalModel,
+            onDownloadLocalModel = viewModel::downloadLocalModel,
+            onCancelLocalModelDownload = viewModel::cancelLocalModelDownload,
+            onImportLocalModel = { localModelPickerLauncher.launch(arrayOf("*/*")) },
+            onLoadLocalModel = viewModel::loadLocalModel,
+            onUnloadLocalModel = viewModel::unloadLocalModel,
+            onDeleteLocalModel = viewModel::deleteLocalModel,
+            onToggleLocalGpu = viewModel::setLocalPreferGpu,
+            onToggleLocalAutoFallback = viewModel::setLocalAutoFallback,
             onSelectVoice = { viewModel.setVoice(it, preview = true) },
             onPreviewVoice = { viewModel.previewVoice() },
             onSelectAvatar = viewModel::setAvatar,
@@ -996,6 +1014,7 @@ fun MurScreen(
                 }
             },
             onSelectCameraInterval = viewModel::setCameraIntervalMinutes,
+            onSelectCameraGazeSeconds = viewModel::setCameraGazeIntervalSeconds,
             onSelectCameraLens = viewModel::setCameraLensPreference,
             onLookWithCameraNow = {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {

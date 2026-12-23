@@ -191,3 +191,91 @@ test("Swarm inbox: Alice can send encrypted packet to existing Bob; only Bob can
     bobDb.collection("users").doc(BOB_UID).collection("swarm_inbox").doc("pkt_1").delete()
   );
 });
+
+function validDirectoryPayload(ownerUid, peerId, discoverable = true, now = new Date(Date.now() - 1000)) {
+  return {
+    ownerUid,
+    peerId,
+    murName: "MUR-Nora",
+    publicDisplayName: "Ana Dev",
+    headline: "Ingeniera Android Kotlin & Compose",
+    zoneOrCity: "Madrid",
+    skillsSummary: "Kotlin, Jetpack Compose, Arquitectura móvil",
+    sigPublicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1234567890abcdef",
+    kaPublicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfedcba0987654321",
+    fingerprint: "0123456789abcdef0123456789abcdef",
+    inviteCard: "mur-card://v1/eyJwZWVySWQiOiJwZWVyX2FsaWNlXzEifQ",
+    discoverable,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+test("Circle directory: opt-in discoverability, query enforcement, and zero-trust bounds", async () => {
+  const unauth = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Owner user docs must exist first (exists(/users/uid) guard)
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, "peer_alice_1")));
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).set(validUserPayload(BOB_UID, "peer_bob_1")));
+
+  // Alice creates a non-discoverable draft entry first
+  await assertSucceeds(
+    aliceDb.collection("circle_directory").doc("peer_alice_1")
+      .set(validDirectoryPayload(ALICE_UID, "peer_alice_1", false))
+  );
+
+  // Unauthenticated cannot read or list directory
+  await assertFails(unauth.collection("circle_directory").doc("peer_alice_1").get());
+  await assertFails(unauth.collection("circle_directory").where("discoverable", "==", true).get());
+
+  // Bob CANNOT get Alice's non-discoverable entry or run an unfiltered list query
+  await assertFails(bobDb.collection("circle_directory").doc("peer_alice_1").get());
+  await assertFails(bobDb.collection("circle_directory").get());
+
+  // Filtered list query with discoverable == true succeeds (returns empty when none opted-in)
+  await assertSucceeds(
+    bobDb.collection("circle_directory").where("discoverable", "==", true).limit(35).get()
+  );
+
+  // Alice flips discoverable -> true
+  await assertSucceeds(
+    aliceDb.collection("circle_directory").doc("peer_alice_1").update({
+      discoverable: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Now Bob CAN get and list discoverable entries, but CANNOT modify or delete Alice's entry
+  await assertSucceeds(bobDb.collection("circle_directory").doc("peer_alice_1").get());
+  await assertSucceeds(bobDb.collection("circle_directory").where("discoverable", "==", true).limit(35).get());
+  await assertFails(bobDb.collection("circle_directory").doc("peer_alice_1").update({
+    headline: "Hijacked",
+    updatedAt: new Date(Date.now() - 200),
+  }));
+  await assertFails(bobDb.collection("circle_directory").doc("peer_alice_1").delete());
+
+  // Reject immutable ownerUid change, ghost PII field, and oversized skillsSummary
+  await assertFails(
+    aliceDb.collection("circle_directory").doc("peer_alice_1").update({
+      ownerUid: BOB_UID,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+  await assertFails(
+    bobDb.collection("circle_directory").doc("peer_bob_bad").set({
+      ...validDirectoryPayload(BOB_UID, "peer_bob_bad", true),
+      phone: "+34600000000",
+    })
+  );
+  await assertFails(
+    bobDb.collection("circle_directory").doc("peer_bob_long").set({
+      ...validDirectoryPayload(BOB_UID, "peer_bob_long", true),
+      skillsSummary: "a".repeat(245),
+    })
+  );
+
+  // Owner can delete her directory entry (opt-out removal)
+  await assertSucceeds(aliceDb.collection("circle_directory").doc("peer_alice_1").delete());
+});

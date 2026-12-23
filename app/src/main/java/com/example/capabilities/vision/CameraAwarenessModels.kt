@@ -36,6 +36,7 @@ data class VisualAwarenessState(
     val enabled: Boolean = false,
     val hasPermission: Boolean = false,
     val intervalMinutes: Int = 15,
+    val gazeIntervalSeconds: Int = 20,
     val lensPreference: CameraLensPreference = CameraLensPreference.AUTO,
     val lastCheckAtMs: Long = 0L,
     val lastPersonSeenAtMs: Long = 0L,
@@ -135,9 +136,12 @@ sealed class CameraAttentionTrigger {
 object CameraAttentionPolicy {
 
     val ALLOWED_INTERVALS_MINUTES = listOf(5, 15, 30, 60)
+    val ALLOWED_GAZE_INTERVALS_SECONDS = listOf(15, 25, 35, 45)
 
     fun normalizeIntervalMinutes(raw: Int): Int =
         ALLOWED_INTERVALS_MINUTES.minByOrNull { kotlin.math.abs(it - raw) } ?: 15
+
+    fun normalizeGazeIntervalSeconds(raw: Int): Int = raw.coerceIn(15, 45)
 
     fun aloneThresholdMinutesFor(proactiveLevel: String): Long = when (proactiveLevel.trim().lowercase()) {
         "high" -> 20L

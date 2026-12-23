@@ -136,7 +136,10 @@ class PeerBlockRegistry(
     private fun persist(list: List<PeerBlock>) {
         runCatching {
             if (!storageDir.exists()) storageDir.mkdirs()
-            file.writeText(json.encodeToString(SwarmBlocksFile(blocks = list)))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(
+                file,
+                json.encodeToString(SwarmBlocksFile(blocks = list)),
+            )
         }
     }
 

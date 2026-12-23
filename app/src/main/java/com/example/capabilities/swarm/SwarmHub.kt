@@ -179,6 +179,8 @@ class SwarmHub(
     ) -> Unit = { _, _, _, _, _, _, _ -> }
     private val pcWorkspace = com.example.capabilities.pc.PcWorkspace(File(appContext.filesDir, "workspace"))
     private val fileReassembler = SwarmFileReassembler(pcWorkspace, clockMs)
+    val peerOutbox = SwarmOutboxStore(File(appContext.filesDir, "swarm"), clockMs)
+    val relationships = SwarmRelationshipStore(File(appContext.filesDir, "swarm"), clockMs)
     private val networkingJson = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -1254,7 +1256,8 @@ class SwarmHub(
         }
         if (record != null && record.status == SwarmPeerStatus.APPROVED) {
             maybeStartDialogue(record, key)
-            scope.launch {
+            scope.launch(Dispatchers.IO) {
+                drainOutboxForPeer(record, conn)
                 runCatching { onPeerConnectedCb(record.card.peerId, record.publicName) }
             }
         }
@@ -1389,7 +1392,11 @@ class SwarmHub(
                         )
                     }.onSuccess { packet ->
                         recordNetworkingInboxEvent(record.card.peerId, record.publicName, packet, outbound = false)
-                        runCatching { onNetworkingPacketCb(record.card.peerId, record.publicName, packet) }
+                        if (packet.kind == "peer_intro") {
+                            handleIncomingPeerIntro(record, packet)
+                        } else {
+                            runCatching { onNetworkingPacketCb(record.card.peerId, record.publicName, packet) }
+                        }
                     }
                     return
                 }
@@ -1549,7 +1556,30 @@ class SwarmHub(
             text = text,
             safetyLabel = safetyLabel,
         )
-        val dialogueDecision = dialogue.onInbound(record.card.peerId, record.publicName)
+        relationships.recordInteraction(
+            peerId = record.card.peerId,
+            peerName = record.publicName,
+            text = text,
+            outbound = false,
+        )
+        val isLoop = dialogue.recordAndCheckSemanticLoop(record.card.peerId, text)
+        val rawDecision = dialogue.onInbound(record.card.peerId, record.publicName)
+        val dialogueDecision = if (isLoop && rawDecision.autoReply) {
+            dialogue.pause(
+                peerId = record.card.peerId,
+                byUser = false,
+                reason = "Bucle semántico detectado",
+                cooldownMs = SWARM_DIALOGUE_COOLDOWN_MS,
+            )
+            rawDecision.copy(
+                active = false,
+                autoReply = false,
+                wake = false,
+                pausedReason = "Bucle temático detectado; en pausa temporal",
+            )
+        } else {
+            rawDecision
+        }
         notifyPeerMessage(record, text, safetyLabel, dialogueDecision)
     }
 
@@ -1846,6 +1876,8 @@ class SwarmHub(
         dialogue.forget(rec.card.peerId)
         closePeerConnection(rec.card.peerId)
         registry.forget(rec.card.peerId)
+        peerOutbox.removeForPeer(rec.card.peerId)
+        relationships.forget(rec.card.peerId)
         announcedPending.remove(rec.card.peerId.lowercase())
         announcedSas.remove(rec.card.peerId.lowercase())
         return "${rec.publicName} olvidado. Si vuelve a aparecer tendrás que verificar su código como par nuevo."
@@ -1971,17 +2003,45 @@ class SwarmHub(
             }
             return@withContext "No envié el mensaje autónomo a ${rec.publicName}: $blockReason."
         }
+        if (dialogueTurnActive && dialogue.recordAndCheckSemanticLoop(rec.card.peerId, clean)) {
+            dialogue.pause(
+                peerId = rec.card.peerId,
+                byUser = false,
+                reason = "Bucle semántico saliente evitado",
+                cooldownMs = SWARM_DIALOGUE_COOLDOWN_MS,
+            )
+            return@withContext "Detuve el turno autónomo con ${rec.publicName} para no repetir el mismo tema."
+        }
         val key = rec.card.peerId.lowercase()
         var conn = activeConnection(key)
         if (conn == null) {
             conn = connectBestAvailableSync(rec)
+        }
+        val delivered = conn?.sendData("chat", clean) != null
+        if (!delivered) {
+            if (!dialogueTurnActive) {
+                peerOutbox.enqueue(
+                    peerId = rec.card.peerId,
+                    kind = SwarmOutboxKind.CHAT,
+                    payload = clean,
+                )
+                return@withContext "Mensaje guardado en cola para ${rec.publicName}; se enviará cifrado automáticamente en cuanto se conecte."
+            }
             if (conn == null && rec.lastHost.isNullOrBlank() && rec.lastBluetoothAddress.isNullOrBlank() && !_runtime.value.remoteEnabled) {
                 return@withContext "No tengo una dirección reciente de ${rec.publicName}; espera al descubrimiento o activa el enlace remoto."
             }
+            return@withContext if (conn == null) {
+                "No pude conectar con ${rec.publicName}."
+            } else {
+                "No pude enviar el mensaje a ${rec.publicName} (conexión cifrada no disponible)."
+            }
         }
-        if (conn == null) return@withContext "No pude conectar con ${rec.publicName}."
-        conn.sendData("chat", clean)
-            ?: return@withContext "No pude enviar el mensaje a ${rec.publicName} (conexión cifrada no disponible)."
+        relationships.recordInteraction(
+            peerId = rec.card.peerId,
+            peerName = rec.publicName,
+            text = clean,
+            outbound = true,
+        )
         val base = "Mensaje cifrado enviado a ${rec.publicName} (${clean.length} caracteres)."
         if (!dialogueTurnActive) {
             // Envío manual o pedido por la persona: no cuenta como turno de la
@@ -2066,6 +2126,8 @@ class SwarmHub(
             cooldownMs = 0L,
         )
         fileReassembler.clearPeer(rec.card.peerId)
+        peerOutbox.removeForPeer(rec.card.peerId)
+        relationships.recordSpamOrFriction(rec.card.peerId, rec.publicName)
         closePeerConnection(rec.card.peerId)
         val until = entry.expiresAtMs?.let { " temporalmente" }.orEmpty()
         return "Bloqueé${until} a ${rec.publicName} (${cat.labelEs}). Sus mensajes se descartan y quedan en cuarentena local."
@@ -2466,12 +2528,58 @@ class SwarmHub(
             )
         if (encoded.toByteArray(Charsets.UTF_8).size > SWARM_MAX_FRAME_BYTES - 1024) return@withContext false
         val key = rec.card.peerId.lowercase()
-        val conn = activeConnection(key) ?: connectBestAvailableSync(rec) ?: return@withContext false
-        val sent = conn.sendData("chat", encoded) != null
+        val conn = activeConnection(key) ?: connectBestAvailableSync(rec)
+        val sent = conn?.sendData("chat", encoded) != null
         if (sent) {
             recordNetworkingInboxEvent(rec.card.peerId, rec.publicName, packet, outbound = true)
+            return@withContext true
         }
-        sent
+        if (isDurableNetworkingPacketKind(packet.kind)) {
+            val dedup = "${packet.kind}:${packet.requestId.ifBlank { packet.boardPost?.id ?: packet.profile?.peerId.orEmpty() }}"
+            peerOutbox.enqueue(
+                peerId = rec.card.peerId,
+                kind = SwarmOutboxKind.NETWORKING_PACKET,
+                payload = encoded,
+                dedupKey = dedup,
+            )
+        }
+        false
+    }
+
+    private fun isDurableNetworkingPacketKind(kind: String): Boolean = kind in setOf(
+        "profile_announce",
+        "search_req",
+        "search_hit",
+        "contact_req",
+        "contact_res",
+        "board_publish",
+        "board_reply",
+        "peer_intro",
+    )
+
+    private fun drainOutboxForPeer(record: SwarmPeerRecord, conn: SwarmConnection) {
+        val pending = peerOutbox.pendingForPeer(record.card.peerId)
+        if (pending.isEmpty()) return
+        for (item in pending) {
+            if (conn.isClosed) break
+            val sent = conn.sendData("chat", item.payload) != null
+            if (sent) {
+                peerOutbox.markDelivered(item.id)
+                if (item.kind == SwarmOutboxKind.CHAT) {
+                    runCatching {
+                        inbox.add(
+                            peerId = record.card.peerId,
+                            peerName = record.publicName,
+                            text = "→ [Cola entregada] ${item.payload.take(140)}",
+                            safetyLabel = "Enjambre · Enviado",
+                        )
+                    }
+                }
+            } else {
+                peerOutbox.markAttemptFailed(item.id)
+                break
+            }
+        }
     }
 
     /** Cuenta cuántos MURs aprobados están conectados ahora mismo (para reportes honestos). */
@@ -2534,10 +2642,141 @@ class SwarmHub(
                 }
                 label to "$dir $decision"
             }
+            "peer_intro" -> {
+                val label = "Enjambre · Presentación"
+                val note = com.example.capabilities.networking.ProgressiveProfileBuilder.stripPrivatePii(packet.needSummary).take(100)
+                label to "$dir ${if (note.isNotBlank()) note else "Recomendación de nuevo par MUR"}"
+            }
             else -> null
         }
         formatted?.let { (label, text) ->
             runCatching { inbox.add(peerId, peerName, text, label) }
+        }
+    }
+
+    /**
+     * Presenta a un par aprobado ([recommendedPeerId]) ante otro par aprobado ([targetPeerId])
+     * compartiendo únicamente su tarjeta pública (`mur-card://v1/...`) sin exponer datos privados.
+     * El receptor sigue exigiendo verificación SAS / aprobación antes de abrir chat E2EE.
+     */
+    override suspend fun introducePeer(
+        targetPeerId: String,
+        recommendedPeerId: String,
+        note: String,
+    ): String = withContext(Dispatchers.IO) {
+        val target = registry.find(targetPeerId)
+            ?: return@withContext "No conozco al destinatario ($targetPeerId)."
+        val recommended = registry.find(recommendedPeerId)
+            ?: return@withContext "No conozco al par recomendado ($recommendedPeerId)."
+        if (target.card.peerId.equals(recommended.card.peerId, ignoreCase = true)) {
+            return@withContext "No tiene sentido presentar un MUR consigo mismo."
+        }
+        if (target.status != SwarmPeerStatus.APPROVED || blockRegistry.isBlocked(target.card.peerId, target.card.fingerprint)) {
+            return@withContext "${target.publicName} debe estar aprobado y no bloqueado para recibir presentaciones."
+        }
+        if (recommended.status != SwarmPeerStatus.APPROVED || blockRegistry.isBlocked(recommended.card.peerId, recommended.card.fingerprint)) {
+            return@withContext "${recommended.publicName} debe estar aprobado y no bloqueado para poder recomendarlo."
+        }
+        val cleanNote = com.example.capabilities.networking.ProgressiveProfileBuilder
+            .stripPrivatePii(note.trim())
+            .take(180)
+        SwarmSafetyGate.outboundIssue(cleanNote)?.let { issue ->
+            return@withContext "No envié la presentación: $issue."
+        }
+        val cardToken = runCatching {
+            SwarmInviteCardCodec.encode(
+                card = recommended.card,
+                relayUrl = recommended.lastRelayUrl ?: _runtime.value.remoteRelayUrl,
+                firebaseUid = recommended.lastRemoteUid,
+            )
+        }.getOrElse {
+            return@withContext "No pude generar la tarjeta pública de ${recommended.publicName}."
+        }
+        val own = _identity.value
+        val packet = com.example.capabilities.networking.NetworkingWirePacket(
+            kind = "peer_intro",
+            requesterPeerId = own?.peerId.orEmpty(),
+            requesterName = own?.displayName ?: "MUR",
+            needSummary = cleanNote.ifBlank { "Te presento a ${recommended.publicName}" },
+            introducedInviteCard = cardToken,
+            sentAtMs = clockMs(),
+        )
+        val sentNow = sendNetworkingPacket(target.card.peerId, packet)
+        relationships.recordHelpfulMatch(target.card.peerId, target.publicName, cleanNote)
+        if (sentNow) {
+            "Presenté a ${recommended.publicName} ante ${target.publicName} con su tarjeta pública cifrada."
+        } else {
+            "Presentación de ${recommended.publicName} encolada para ${target.publicName}; se entregará al conectarse."
+        }
+    }
+
+    override fun describeRelationships(): String = relationships.describeSummary()
+
+    /** Sincroniza el perfil público opt-in (sin PII) con `/circle_directory/{peerId}`. */
+    suspend fun syncPublicDirectory(
+        profile: com.example.capabilities.networking.UserPublicNetworkingProfile,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        firebaseTransport.publishToCircleDirectory(profile)
+    }
+
+    /** Explora el directorio público opt-in del círculo e importa coincidencias nuevas como PENDING (SAS). */
+    suspend fun discoverCircleDirectory(
+        query: String,
+        importAsPending: Boolean = true,
+    ): Result<List<CircleDirectoryMatch>> = withContext(Dispatchers.IO) {
+        val result = firebaseTransport.searchCircleDirectory(query = query)
+        if (importAsPending) {
+            result.getOrNull()?.forEach { match ->
+                if (match.inviteCard.isNotBlank()) {
+                    val decoded = runCatching { SwarmInviteCardCodec.decode(match.inviteCard) }.getOrNull()
+                    if (decoded != null && !blockRegistry.isBlocked(decoded.card.peerId, decoded.card.fingerprint)) {
+                        registry.upsertSeen(
+                            card = decoded.card,
+                            relayUrl = decoded.relayUrl,
+                            remoteUid = decoded.firebaseUid ?: match.ownerUid,
+                        )
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    private fun handleIncomingPeerIntro(
+        sender: SwarmPeerRecord,
+        packet: com.example.capabilities.networking.NetworkingWirePacket,
+    ) {
+        if (sender.status != SwarmPeerStatus.APPROVED) return
+        if (blockRegistry.isBlocked(sender.card.peerId, sender.card.fingerprint)) return
+        val rawCard = packet.introducedInviteCard.trim()
+        if (rawCard.isEmpty()) return
+        val decoded = runCatching { SwarmInviteCardCodec.decode(rawCard) }.getOrNull() ?: return
+        val ownPeerId = _identity.value?.peerId
+        if (ownPeerId != null && decoded.card.peerId.equals(ownPeerId, ignoreCase = true)) return
+        if (blockRegistry.isBlocked(decoded.card.peerId, decoded.card.fingerprint)) return
+
+        val upsert = registry.upsertSeen(
+            card = decoded.card,
+            relayUrl = decoded.relayUrl,
+            remoteUid = decoded.firebaseUid,
+        )
+        if (upsert is SwarmPeerUpsert.NewPending) {
+            relationships.recordIntroduction(
+                peerId = decoded.card.peerId,
+                peerName = decoded.card.displayName,
+                introducedByPeerId = sender.card.peerId,
+            )
+            relationships.recordHelpfulMatch(sender.card.peerId, sender.publicName, packet.needSummary)
+            val safeNote = com.example.capabilities.networking.ProgressiveProfileBuilder
+                .stripPrivatePii(packet.needSummary)
+                .take(120)
+                .ifBlank { "Presentación social en tu círculo" }
+            addAlert(
+                kind = SwarmAlertKind.INFO,
+                peerId = decoded.card.peerId,
+                message = "${sender.publicName} te presentó a ${decoded.card.displayName} ($safeNote). Revisa Enjambre si deseas aprobarlo.",
+                notify = true,
+            )
         }
     }
 
@@ -2799,12 +3038,14 @@ class SwarmHub(
                     val online = if (peer.online) "en línea$transportSuffix" else "sin conexión"
                     val code = peer.sas?.let { " · código ${formatSas(it)}" }.orEmpty()
                     val blockInfo = peer.block?.let { " · BLOQUEADO (${it.category.labelEs}${if (it.autoBlocked) ", auto" else ""})" }.orEmpty()
+                    val queuedCount = peerOutbox.pendingForPeer(peer.peerId).size
+                    val queuedInfo = if (queuedCount > 0) " · $queuedCount en cola" else ""
                     val pendingHint = if (peer.status == SwarmPeerStatus.PENDING && !peer.blocked) {
                         " · requiere aprobación (confirma que el código coincide en ambos MUR)"
                     } else {
                         ""
                     }
-                    appendLine("- ${peer.displayName} · ${peer.status.labelEs} · $online$code$blockInfo$pendingHint · peer_id=${peer.peerId} · huella ${peer.fingerprintShort}…")
+                    appendLine("- ${peer.displayName} · ${peer.status.labelEs} · $online$code$queuedInfo$blockInfo$pendingHint · peer_id=${peer.peerId} · huella ${peer.fingerprintShort}…")
                 }
             }
             if (includeBlocked && snapshot.blocks.isNotEmpty()) {

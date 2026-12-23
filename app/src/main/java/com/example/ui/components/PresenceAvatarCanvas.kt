@@ -251,10 +251,18 @@ fun PresenceAvatarCanvas(
     }
 
     val currentTargetFps by rememberUpdatedState(targetFps)
-    val currentRenderPaused by rememberUpdatedState(renderPaused)
+    val shouldRender = !renderPaused && targetFps > 0
 
-    // Pause Filament GPU loop automatically when backgrounded, occluded, or throttled by ResourceGovernor
-    DisposableEffect(renderer, lifecycleOwner) {
+    // Destruye el motor Filament únicamente cuando el composable sale del árbol.
+    DisposableEffect(renderer) {
+        onDispose { renderer.destroy() }
+    }
+
+    // Pausa completamente los callbacks VSYNC del Choreographer cuando el escenario está oculto o en pausa (0 wakeups CPU).
+    DisposableEffect(renderer, lifecycleOwner, shouldRender) {
+        if (!shouldRender) {
+            return@DisposableEffect onDispose {}
+        }
         val choreographer = Choreographer.getInstance()
         var running = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         var lastRenderedNanos = 0L
@@ -262,14 +270,14 @@ fun PresenceAvatarCanvas(
             override fun doFrame(frameTimeNanos: Long) {
                 if (!running) return
                 val fps = currentTargetFps
-                if (!currentRenderPaused && fps > 0) {
+                if (fps > 0) {
                     val minIntervalNanos = (1_000_000_000L / fps.coerceIn(1, 60)) - 1_500_000L
                     if (lastRenderedNanos == 0L || frameTimeNanos - lastRenderedNanos >= minIntervalNanos) {
                         lastRenderedNanos = frameTimeNanos
                         renderer.renderFrame(frameTimeNanos)
                     }
+                    choreographer.postFrameCallback(this)
                 }
-                choreographer.postFrameCallback(this)
             }
         }
         val observer = LifecycleEventObserver { _, event ->
@@ -296,7 +304,6 @@ fun PresenceAvatarCanvas(
             running = false
             lifecycleOwner.lifecycle.removeObserver(observer)
             choreographer.removeFrameCallback(frameCallback)
-            renderer.destroy()
         }
     }
 

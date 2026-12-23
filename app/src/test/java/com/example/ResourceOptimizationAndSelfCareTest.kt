@@ -244,4 +244,69 @@ class ResourceOptimizationAndSelfCareTest {
         val allowed = tools.execute("mur_settings", mapOf("action" to JsonPrimitive("status")))
         assertTrue(allowed.contains("Estado actual:"))
     }
+
+    @Test
+    fun resourcePolicy_enforces8GbRamBudget_and15MinBackgroundUnloadWithSwarmDialogueProtection() {
+        val healthy8Gb = DeviceResourceState(availRamMb = 3_200L, totalRamMb = 8_192L, isLowMemory = false)
+        val tight8Gb = DeviceResourceState(availRamMb = 1_500L, totalRamMb = 8_192L, isLowMemory = false)
+        val criticalLow = DeviceResourceState(availRamMb = 400L, totalRamMb = 8_192L, isLowMemory = true)
+
+        assertTrue(ResourcePolicyEngine.canLoadLocalModel(healthy8Gb, estimatedModelRamMb = 1_850L))
+        assertTrue(ResourcePolicyEngine.canLoadLocalModel(tight8Gb, estimatedModelRamMb = 750L))
+        assertFalse(ResourcePolicyEngine.canLoadLocalModel(tight8Gb, estimatedModelRamMb = 1_850L))
+        assertFalse(ResourcePolicyEngine.canLoadLocalModel(criticalLow, estimatedModelRamMb = 750L))
+
+        val fifteenMin = ResourcePolicyEngine.LOCAL_LLM_BG_IDLE_UNLOAD_MS
+        assertFalse(
+            ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                appInForeground = true,
+                backgroundIdleMs = fifteenMin * 2,
+                isSwarmDialogueActive = false,
+                isLowMemory = false,
+            ),
+        )
+        assertFalse(
+            ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                appInForeground = false,
+                backgroundIdleMs = fifteenMin - 1_000L,
+                isSwarmDialogueActive = false,
+                isLowMemory = false,
+            ),
+        )
+        assertFalse(
+            ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                appInForeground = false,
+                backgroundIdleMs = fifteenMin + 60_000L,
+                isSwarmDialogueActive = true,
+                isLowMemory = false,
+            ),
+        )
+        assertTrue(
+            ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                appInForeground = false,
+                backgroundIdleMs = fifteenMin,
+                isSwarmDialogueActive = false,
+                isLowMemory = false,
+            ),
+        )
+        assertTrue(
+            ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                appInForeground = false,
+                backgroundIdleMs = 1_000L,
+                isSwarmDialogueActive = true,
+                isLowMemory = true,
+            ),
+        )
+
+        val tuned = MurSelfCareEngine.applySafeComfortTuning(
+            current = MurCapabilitiesConfig(),
+            cameraGazeSeconds = 5,
+        )
+        assertEquals(15, tuned.cameraGazeIntervalSec)
+        val tunedHigh = MurSelfCareEngine.applySafeComfortTuning(
+            current = tuned,
+            cameraGazeSeconds = 90,
+        )
+        assertEquals(45, tunedHigh.cameraGazeIntervalSec)
+    }
 }

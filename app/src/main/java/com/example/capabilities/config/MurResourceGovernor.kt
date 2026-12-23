@@ -152,7 +152,7 @@ object ResourcePolicyEngine {
         val holdLocks = deviceState.swarmDesiredOrRunning &&
             !deviceState.isCriticalBatteryUnplugged &&
             !deviceState.isPowerSaveMode &&
-            (deviceState.swarmOnlinePeers > 0 || deviceState.isCharging || resolved == PowerProfile.ACTIVE)
+            (appInForeground || deviceState.isCharging)
 
         val keepaliveIntervalMs = when {
             !deviceState.swarmDesiredOrRunning -> 120_000L
@@ -184,6 +184,44 @@ object ResourcePolicyEngine {
             idleTickerIntervalMs = idleTickerIntervalMs,
             reasonEs = reason,
         )
+    }
+
+    const val LOCAL_LLM_BG_IDLE_UNLOAD_MS = 15L * 60L * 1000L
+    const val LOCAL_ACTIVE_RAM_BUDGET_MB = 2_500L
+    const val MIN_AVAIL_RAM_SAFETY_BUFFER_MB = 450L
+    const val MIN_AVAIL_RAM_FOR_LIGHT_MODEL_MB = 900L
+
+    /**
+     * Evalúa si el dispositivo tiene RAM disponible suficiente para cargar los pesos LiteRT-LM
+     * sin exceder el presupuesto activo de un móvil de 8 GB ni provocar OOM.
+     */
+    fun canLoadLocalModel(
+        deviceState: DeviceResourceState,
+        estimatedModelRamMb: Long,
+    ): Boolean {
+        if (deviceState.isLowMemory) return false
+        val safeModelMb = estimatedModelRamMb.coerceIn(512L, LOCAL_ACTIVE_RAM_BUDGET_MB)
+        val requiredAvailMb = maxOf(
+            MIN_AVAIL_RAM_FOR_LIGHT_MODEL_MB,
+            safeModelMb + MIN_AVAIL_RAM_SAFETY_BUFFER_MB,
+        )
+        return deviceState.availRamMb >= requiredAvailMb
+    }
+
+    /**
+     * Regla de descarga automática tras 15 minutos en segundo plano,
+     * protegiendo conversaciones autónomas MUR-MUR en curso y descargando de inmediato ante presión de RAM.
+     */
+    fun shouldUnloadLocalModelOnIdle(
+        appInForeground: Boolean,
+        backgroundIdleMs: Long,
+        isSwarmDialogueActive: Boolean,
+        isLowMemory: Boolean,
+    ): Boolean {
+        if (isLowMemory) return true
+        if (appInForeground) return false
+        if (isSwarmDialogueActive) return false
+        return backgroundIdleMs >= LOCAL_LLM_BG_IDLE_UNLOAD_MS
     }
 
     private fun resolveEffectiveProfile(

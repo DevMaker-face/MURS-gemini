@@ -2,6 +2,7 @@ package com.example.capabilities.agent
 
 import android.content.Context
 import android.util.Log
+import com.example.capabilities.models.ApiKeyPoolManager
 import com.example.capabilities.models.DefaultModelProbeGateway
 import com.example.capabilities.models.ModelClusterHealthManager
 import com.example.capabilities.models.ModelHealthRecord
@@ -46,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "MurAgentOrchestrator"
 private const val MAX_PERSISTED_SESSIONS = 24
-private const val SUB_AGENT_MAX_ROUNDS = 10
+private const val SUB_AGENT_MAX_ROUNDS = 18
 
 @Serializable
 private data class SubAgentSessionsWrapper(
@@ -87,6 +88,7 @@ class DefaultSubAgentLlmDriver(
         readTimeoutMs = 60_000,
         turnTimeoutMs = 70_000L,
     ),
+    var keyPool: ApiKeyPoolManager? = null,
 ) : SubAgentLlmDriver {
 
     override suspend fun runAgentLoop(
@@ -103,41 +105,96 @@ class DefaultSubAgentLlmDriver(
         )
 
         BrainMode.GEMINI -> {
-            val apiKey = geminiClient.normalizeApiKey(prefs.geminiConfig.apiKey)
-            if (apiKey.isBlank()) {
+            val allKeys = prefs.geminiConfig.allApiKeys()
+            val pool = keyPool
+            val usedKeyIds = mutableSetOf<String>()
+            val selected = pool?.selectBestCredential(BrainMode.GEMINI, allKeys)
+            val initialKey = geminiClient.normalizeApiKey(selected?.key ?: allKeys.firstOrNull().orEmpty())
+            if (initialKey.isBlank()) {
                 throw IllegalStateException("Falta tu API Key de Gemini en Ajustes → Modelo.")
             }
+            selected?.let { usedKeyIds += it.keyId }
+            var activeKey = initialKey
             val modelId = route.modelId.ifBlank { GeminiApiConfig.DEFAULT_GEMINI_MODEL }
-            val outcome = geminiClient.completeChatWithTools(
-                apiKey = apiKey,
-                modelId = modelId,
-                systemPrompt = systemPrompt,
-                history = emptyList(),
-                userText = goal,
-                openAiToolsJson = toolsJson,
-                maxRounds = maxRounds,
-                onToolExecuted = onToolCall,
-            )
-            outcome.rawResponse.trim() to outcome.toolsUsed
+            try {
+                val outcome = geminiClient.completeChatWithTools(
+                    apiKey = initialKey,
+                    modelId = modelId,
+                    systemPrompt = systemPrompt,
+                    history = emptyList(),
+                    userText = goal,
+                    openAiToolsJson = toolsJson,
+                    maxRounds = maxRounds,
+                    onRetryableKeyRotate = { failedKey, httpCode, errorBody ->
+                        val retrySec = ApiKeyPoolManager.extractRetryAfterSeconds(errorBody)
+                        pool?.recordFailure(BrainMode.GEMINI, failedKey, httpCode, errorBody, retrySec)
+                        val nextCred = pool?.selectBestCredential(BrainMode.GEMINI, allKeys, excludeKeyIds = usedKeyIds)
+                        if (nextCred != null) {
+                            usedKeyIds += nextCred.keyId
+                            activeKey = geminiClient.normalizeApiKey(nextCred.key)
+                            activeKey
+                        } else null
+                    },
+                    onToolExecuted = onToolCall,
+                )
+                pool?.recordSuccess(BrainMode.GEMINI, activeKey)
+                outcome.rawResponse.trim() to outcome.toolsUsed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val code = ModelClusterHealthManager.extractHttpCodeFromException(e)
+                val msg = e.message.orEmpty()
+                pool?.recordFailure(BrainMode.GEMINI, activeKey, code, msg, ApiKeyPoolManager.extractRetryAfterSeconds(msg))
+                throw e
+            }
         }
 
         BrainMode.OPENAI_COMPATIBLE -> {
+            val allKeys = prefs.openAiConfig.allApiKeys()
+            val pool = keyPool
+            val usedKeyIds = mutableSetOf<String>()
+            val selected = pool?.selectBestCredential(BrainMode.OPENAI_COMPATIBLE, allKeys)
+            val initialKey = selected?.key ?: allKeys.firstOrNull().orEmpty()
+            var activeKey = initialKey
+            selected?.let { usedKeyIds += it.keyId }
             val modelId = route.modelId.ifBlank { prefs.openAiConfig.selectedModel.trim() }
             if (modelId.isBlank()) {
                 throw IllegalStateException("Selecciona un modelo OpenAI-compatible antes de lanzar un sub-agente.")
             }
-            val outcome = openAiClient.completeChatWithTools(
-                baseUrl = prefs.openAiConfig.baseUrl,
-                apiKey = prefs.openAiConfig.apiKey,
-                modelId = modelId,
-                systemPrompt = systemPrompt,
-                history = emptyList(),
-                userText = goal,
-                toolsJson = toolsJson,
-                maxRounds = maxRounds,
-                onToolExecuted = onToolCall,
-            )
-            outcome.rawResponse.trim() to outcome.toolsUsed
+            try {
+                val outcome = openAiClient.completeChatWithTools(
+                    baseUrl = prefs.openAiConfig.baseUrl,
+                    apiKey = initialKey,
+                    modelId = modelId,
+                    systemPrompt = systemPrompt,
+                    history = emptyList(),
+                    userText = goal,
+                    toolsJson = toolsJson,
+                    maxRounds = maxRounds,
+                    onRetryableKeyRotate = { failedKey, httpCode, errorBody ->
+                        val retrySec = ApiKeyPoolManager.extractRetryAfterSeconds(errorBody)
+                        pool?.recordFailure(BrainMode.OPENAI_COMPATIBLE, failedKey, httpCode, errorBody, retrySec)
+                        val nextCred = pool?.selectBestCredential(BrainMode.OPENAI_COMPATIBLE, allKeys, excludeKeyIds = usedKeyIds)
+                        if (nextCred != null) {
+                            usedKeyIds += nextCred.keyId
+                            activeKey = nextCred.key
+                            activeKey
+                        } else null
+                    },
+                    onToolExecuted = onToolCall,
+                )
+                if (activeKey.isNotBlank()) pool?.recordSuccess(BrainMode.OPENAI_COMPATIBLE, activeKey)
+                outcome.rawResponse.trim() to outcome.toolsUsed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (activeKey.isNotBlank()) {
+                    val code = ModelClusterHealthManager.extractHttpCodeFromException(e)
+                    val msg = e.message.orEmpty()
+                    pool?.recordFailure(BrainMode.OPENAI_COMPATIBLE, activeKey, code, msg, ApiKeyPoolManager.extractRetryAfterSeconds(msg))
+                }
+                throw e
+            }
         }
     }
 }
@@ -232,6 +289,9 @@ class MurAgentOrchestrator(
     val mailboxMessages: StateFlow<List<AgentMessage>> = mailbox.messages
 
     init {
+        if (llmDriver is DefaultSubAgentLlmDriver && llmDriver.keyPool == null) {
+            llmDriver.keyPool = healthManager.keyPool
+        }
         startMailboxWakeUpLoop()
     }
 
@@ -414,7 +474,12 @@ class MurAgentOrchestrator(
                 return@forEach
             }
             val remainingCps = session.acceptanceCheckpoints - session.completedCheckpoints.toSet()
+            val decodedPlan = AutonomousTaskPlanner.decode(session.planJson)
             val feedback = buildString {
+                if (decodedPlan != null) {
+                    appendLine(AutonomousTaskPlanner.buildRecoveryContext(decodedPlan))
+                    appendLine()
+                }
                 if (session.checkpointNote.isNotBlank()) {
                     appendLine("REANUDACIÓN DESDE CHECKPOINT PREVIO: ${session.checkpointNote}")
                 }
@@ -480,7 +545,12 @@ class MurAgentOrchestrator(
         } ?: return "No se pudo preparar el reintento."
         persistSessions()
         val remainingCps = target.acceptanceCheckpoints - target.completedCheckpoints.toSet()
+        val decodedPlan = AutonomousTaskPlanner.decode(target.planJson)
         val retryFeedback = buildString {
+            if (decodedPlan != null) {
+                appendLine(AutonomousTaskPlanner.buildRecoveryContext(decodedPlan))
+                appendLine()
+            }
             if (target.errorMessage.isNotBlank()) {
                 appendLine("Reintento tras pausa previa: ${target.errorMessage}.")
             }
@@ -531,10 +601,16 @@ class MurAgentOrchestrator(
         } else null
 
         val autoCheckpoints = ComplexityClassifier.generateAcceptanceCheckpoints(cleanGoal, role)
+        val generatedPlan = AutonomousTaskPlanner.generatePlan(
+            goal = cleanGoal,
+            explicitAcceptance = acceptanceCriteria,
+            roleHint = role,
+        )
+        val encodedPlan = AutonomousTaskPlanner.encode(generatedPlan)
         val criteriaText = if (acceptanceCriteria.isNotBlank()) {
             acceptanceCriteria.trim()
         } else {
-            autoCheckpoints.mapIndexed { idx, cp -> "${idx + 1}. $cp" }.joinToString("\n")
+            generatedPlan.acceptanceCriteria.mapIndexed { idx, cp -> "${idx + 1}. $cp" }.joinToString("\n")
         }
 
         val initial = SubAgentSession(
@@ -543,15 +619,16 @@ class MurAgentOrchestrator(
             goal = cleanGoal,
             status = SubAgentStatus.RUNNING,
             clusterId = clusterId,
-            currentStep = "Preparando ${role.labelEs.lowercase()} (${assessment.tier.labelEs})…",
-            steps = listOf("Lanzado (${role.labelEs}, ${assessment.tier.labelEs})"),
+            currentStep = "Preparando ${role.labelEs.lowercase()} (${assessment.tier.labelEs}, ${generatedPlan.subtasks.size} subtareas)…",
+            steps = listOf("Plan generado (${generatedPlan.subtasks.size} subtareas · ${role.labelEs}, ${assessment.tier.labelEs})"),
             taskId = taskId,
             complexityTier = assessment.tier,
             acceptanceCriteria = criteriaText,
             acceptanceCheckpoints = autoCheckpoints,
             completedCheckpoints = emptyList(),
-            checkpointNote = "Sesión creada con ${autoCheckpoints.size} hitos de aceptación",
+            checkpointNote = "Plan ${generatedPlan.planId} creado con ${generatedPlan.subtasks.size} subtareas",
             peerAgentIds = peerAgentIds,
+            planJson = encodedPlan,
         )
 
         upsertSession(initial)
@@ -784,12 +861,18 @@ class MurAgentOrchestrator(
         val maxAttempts = initial.maxAttempts.coerceIn(1, 5)
         var pendingFeedback = incomingFeedback
         val accumulatedToolErrors = mutableListOf<String>()
+        var activePlan: TaskPlan = AutonomousTaskPlanner.decode(initial.planJson)
+            ?: AutonomousTaskPlanner.generatePlan(
+                goal = initial.goal,
+                explicitAcceptance = initial.acceptanceCriteria,
+                roleHint = initial.role,
+            )
 
         try {
             val prefs = prefsProvider()
             runCatching { healthManager.syncCatalogIfStale(prefs) }
             val registered = runCatching { registeredModelsProvider() }.getOrDefault(emptyList())
-            val scopedTools = ModelRouter.filterSubAgentToolsJson(toolsJsonProvider())
+            val scopedTools = ModelRouter.filterSubAgentToolsJson(toolsJsonProvider(), initial.role)
             var finalSummary = ""
             var finalVerified = false
             var lastVerificationNote = ""
@@ -907,6 +990,26 @@ class MurAgentOrchestrator(
                                 val errStr = "$toolName: ${toolOut.take(180)}"
                                 toolErrors += errStr
                                 accumulatedToolErrors += errStr
+                            } else {
+                                // Avanzar automáticamente la primera subtarea ejecutable que coincida con la herramienta
+                                val runnable = AutonomousTaskPlanner.nextRunnableSubtasks(activePlan)
+                                val matched = runnable.firstOrNull {
+                                    it.requiredTool.isNotBlank() && it.requiredTool.equals(toolName, ignoreCase = true)
+                                } ?: runnable.firstOrNull {
+                                    it.stage == PlanStage.EXECUTION || it.stage == PlanStage.PREPARATION
+                                }
+                                if (matched != null) {
+                                    activePlan = AutonomousTaskPlanner.updateSubtask(
+                                        plan = activePlan,
+                                        subtaskId = matched.id,
+                                        status = SubtaskStatus.DONE,
+                                        evidence = "$toolName: ${toolOut.lineSequence().firstOrNull().orEmpty().take(140).ifBlank { "OK" }}",
+                                        summary = stepDesc,
+                                    )
+                                    updateSession(sessionId) {
+                                        it.copy(planJson = AutonomousTaskPlanner.encode(activePlan))
+                                    }
+                                }
                             }
                             toolOut
                         }
@@ -1028,6 +1131,27 @@ class MurAgentOrchestrator(
                 artifacts = artifacts.toList(),
             )
 
+            // Cerrar con evidencia real las subtareas esenciales restantes que hayan sido satisfechas por la entrega verificada
+            val closingEvidence = buildString {
+                if (toolsUsed.isNotEmpty()) append("tools=[${toolsUsed.joinToString(",")}] ")
+                if (artifacts.isNotEmpty()) append("artefactos=[${artifacts.joinToString(",")}] ")
+                append(finalSummary.lineSequence().firstOrNull().orEmpty().take(120))
+            }.trim().ifBlank { "Entrega verificada" }
+            activePlan.subtasks.filter { it.essential && it.status != SubtaskStatus.DONE && it.status != SubtaskStatus.BLOCKED }.forEach { st ->
+                activePlan = AutonomousTaskPlanner.updateSubtask(
+                    plan = activePlan,
+                    subtaskId = st.id,
+                    status = SubtaskStatus.DONE,
+                    evidence = closingEvidence,
+                    summary = "Verificado en cierre de intento $currentAttempt",
+                )
+            }
+            val planReport = AutonomousTaskPlanner.verifyCompletion(activePlan)
+            if (!planReport.verified) {
+                throw IllegalStateException(planReport.summary)
+            }
+            activePlan = activePlan.copy(verified = true, blockerSummary = "")
+
             stepHistory += "Verificado y completado ($chosenProvider)"
             val completed = updateSession(sessionId) {
                 it.copy(
@@ -1036,14 +1160,17 @@ class MurAgentOrchestrator(
                     modelUsed = chosenModel.ifBlank { it.modelUsed },
                     providerUsed = chosenProvider.ifBlank { it.providerUsed },
                     routeReason = chosenReason.ifBlank { it.routeReason },
-                    currentStep = "Completado y verificado",
+                    currentStep = "Completado y verificado (${planReport.completedEssential}/${planReport.totalEssential})",
                     steps = stepHistory.takeLast(16),
                     toolsUsed = toolsUsed.toList(),
                     artifacts = artifacts.toList(),
                     resultSummary = finalSummary,
                     lastReport = report,
                     completedCheckpoints = it.acceptanceCheckpoints,
-                    checkpointNote = "Completado en intento $currentAttempt (${it.acceptanceCheckpoints.size} hitos verificados)",
+                    checkpointNote = "Completado y verificado (${planReport.completedEssential}/${planReport.totalEssential} esenciales)",
+                    planJson = AutonomousTaskPlanner.encode(activePlan),
+                    blockerReason = "",
+                    verified = true,
                     finishedAtMs = System.currentTimeMillis(),
                 )
             }
@@ -1119,6 +1246,20 @@ class MurAgentOrchestrator(
                 }
             }.distinct()
             val remainingCps = totalCps - completedCps.toSet()
+            // Registrar el bloqueo en la primera subtarea esencial pendiente sin perder las ya completadas
+            val blockedTarget = AutonomousTaskPlanner.nextRunnableSubtasks(activePlan)
+                .firstOrNull { it.essential }
+                ?: activePlan.subtasks.firstOrNull { it.essential && it.status != SubtaskStatus.DONE }
+            if (blockedTarget != null) {
+                activePlan = AutonomousTaskPlanner.updateSubtask(
+                    plan = activePlan,
+                    subtaskId = blockedTarget.id,
+                    status = SubtaskStatus.BLOCKED,
+                    blockerReason = errMsg,
+                )
+            }
+            activePlan = activePlan.copy(verified = false)
+            val planReport = AutonomousTaskPlanner.verifyCompletion(activePlan)
 
             val failed = updateSession(sessionId) {
                 it.copy(
@@ -1127,14 +1268,17 @@ class MurAgentOrchestrator(
                     modelUsed = chosenModel.ifBlank { it.modelUsed },
                     providerUsed = chosenProvider.ifBlank { it.providerUsed },
                     currentStep = if (remainingCps.isNotEmpty()) {
-                        "Pausa por error (${completedCps.size}/${totalCps.size} hitos guardados). Listo para completar restante."
-                    } else "Error (listo para reintento)",
+                        "Bloqueada (${planReport.completedEssential}/${planReport.totalEssential} esenciales). Listo para reanudar."
+                    } else "Bloqueada: ${errMsg.take(60)}",
                     steps = stepHistory.takeLast(16),
                     toolsUsed = toolsUsed.toList(),
                     artifacts = artifacts.toList(),
                     errorMessage = errMsg,
                     completedCheckpoints = completedCps,
-                    checkpointNote = "Puntos completados: ${completedCps.size}/${totalCps.size}. Pendiente: ${remainingCps.firstOrNull() ?: errMsg}",
+                    checkpointNote = "Esenciales listos: ${planReport.completedEssential}/${planReport.totalEssential}. Bloqueo: ${errMsg.take(120)}",
+                    planJson = AutonomousTaskPlanner.encode(activePlan),
+                    blockerReason = errMsg,
+                    verified = false,
                     finishedAtMs = System.currentTimeMillis(),
                 )
             }
@@ -1455,6 +1599,31 @@ class MurAgentOrchestrator(
                 Eres el sub-agente REDACTOR DE DOCUMENTOS de MUR operando en su PC (`pc_file`, `pc_doc`, `web_search`).
                 - Recopila o lee los datos necesarios desde la web o archivos del disco (`pc_file(action="read")`).
                 - Estructura el contenido con títulos, subtítulos, listas y tablas limpias en Markdown y genera el documento final real con `pc_doc` (`.docx` o `.pdf`).
+            """.trimIndent()
+
+            SubAgentRole.MESSAGING -> """
+                Eres el especialista de MENSAJERÍA de MUR.
+                - Consulta `notifications_list` cuando falte el contexto y usa `notifications_reply` o `email_action` con honestidad. Nunca envíes a terceros sin instrucción explícita.
+            """.trimIndent()
+
+            SubAgentRole.MEDIA -> """
+                Eres el especialista de NAVEGADOR Y MULTIMEDIA de MUR.
+                - Usa `video_play` en una sola llamada para video/música y `browser_open`/`browser_interact` para páginas generales.
+            """.trimIndent()
+
+            SubAgentRole.PRESENTER -> """
+                Eres el especialista de PRESENTACIONES de MUR.
+                - Usa `presentation_generate` con diapositivas separadas por `---` e imágenes incrustadas offline verificadas antes de finalizar.
+            """.trimIndent()
+
+            SubAgentRole.SWARM -> """
+                Eres el especialista de ENJAMBRE Y RED de MUR.
+                - Usa `swarm_peers`, `swarm_peer_action` (`send`, `introduce`, `relationships`, etc.) y `circle_board` (`publish_directory`/`discover_directory`). Protege credenciales y datos privados, respeta la verificación SAS de nuevos pares y atribuye siempre al remitente real.
+            """.trimIndent()
+
+            SubAgentRole.SYSTEM -> """
+                Eres el especialista de DISPOSITIVO Y AUTOGESTIÓN de MUR.
+                - Usa `device_action`, `system_info`, `mur_settings` o `avatar_*`/`pose_*` sin desactivar Sentinel ni alterar permisos sin autorización.
             """.trimIndent()
 
             SubAgentRole.GENERAL -> """

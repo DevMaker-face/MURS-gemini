@@ -13,8 +13,8 @@ android {
         applicationId = "com.inse_eirl.murpresence.kxmpzq"
         minSdk = 26
         targetSdk = 36
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 14
+        versionName = "2.3.1"
     }
 
     signingConfigs {
@@ -68,7 +68,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
+    // implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     // implementation(libs.androidx.navigation.compose)
@@ -93,6 +93,7 @@ dependencies {
     implementation(libs.filament.android)
     implementation(libs.filament.gltfio)
     implementation(libs.filament.utils)
+    implementation(libs.litertlm.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

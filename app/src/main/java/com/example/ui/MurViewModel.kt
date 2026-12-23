@@ -169,6 +169,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -344,7 +345,17 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         onPresentationModeChanged = { active, title -> setPresentationMode(active, title) },
         onPresentationRequested = { req -> handlePresentationRequest(req) },
         onAvatarAdapt = { goal, maxIters -> executeAvatarAdaptLoop(goal, maxIters) },
-    )
+    ).apply {
+        onPresentationDeckGenerated = { content ->
+            _uiState.update {
+                it.copy(
+                    presentationMode = true,
+                    presentedContentTitle = content.title,
+                    presentation = content,
+                )
+            }
+        }
+    }
     private val agentOrchestrator = MurAgentOrchestrator(
         context = application,
         store = store,
@@ -479,12 +490,31 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     private var swarmBackgroundContinue: Boolean = false
     @Volatile
     private var voiceSilentMode: Boolean = false
+    @Volatile
+    private var backgroundedAtMs: Long = 0L
+    @Volatile
+    private var lastTouchInteractionAtMs: Long = 0L
+    private var localModelIdleUnloadJob: Job? = null
     private var proximityJob: Job? = null
-    private val brain = MurBrainRepository(store, tools, guard = guard, healthManager = agentOrchestrator.healthManager)
+    val localLlm = com.example.capabilities.local.LiteRtLocalEngine(application)
+    val localLlmState: StateFlow<com.example.capabilities.local.LocalLlmState> = localLlm.state
+    private val brain = MurBrainRepository(store, tools, guard = guard, healthManager = agentOrchestrator.healthManager).apply {
+        localLlmEngine = localLlm
+    }
     private val agentRuntime: AgentRuntime = DefaultAgentRuntime(
         brain = brain,
         healthManager = agentOrchestrator.healthManager,
         registeredModelsProvider = { com.example.capabilities.models.ModelRegistry(application).list() },
+        localFallbackProvider = { userText, history, moodState, bodyState, reason, onNarration ->
+            brain.askLocalModel(
+                userText = userText,
+                history = history,
+                moodState = moodState,
+                bodyState = bodyState,
+                fallbackReason = if (reason == "modo local activo") null else reason,
+                onNarration = onNarration,
+            )
+        },
     )
     private val speech = SpeechController(application) { _uiState.value.geminiConfig.apiKey }
     private var geminiKeySaveJob: Job? = null
@@ -525,6 +555,9 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         tools.onSelfCareToolAction = { action, args -> handleMurSettingsTool(action, args) }
         com.example.capabilities.config.MurMemoryManager.register("browser") { level ->
             browserController.trimMemory(level)
+        }
+        com.example.capabilities.config.MurMemoryManager.register("litert_lm") { level ->
+            localLlm.onTrimMemory(level)
         }
         com.example.capabilities.background.SwarmRecoveryWorker.cancel(application)
         viewModelScope.launch {
@@ -958,19 +991,24 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     /** Marca que la persona está interactuando con MUR: la charla MUR-MUR pasa a segundo plano. */
     private fun markUserForeground() {
         val now = System.currentTimeMillis()
+        lastTouchInteractionAtMs = now
         userForegroundUntilMs = now + 30_000L
         setUserForegroundState(true)
         userForegroundJob?.cancel()
         userForegroundJob = viewModelScope.launch {
             while (true) {
-                delay(1_000L)
-                val stillInWindow = System.currentTimeMillis() < userForegroundUntilMs
+                val remainingMs = userForegroundUntilMs - System.currentTimeMillis()
+                if (remainingMs > 0L) {
+                    delay(remainingMs)
+                    continue
+                }
                 val runningUser = activeQueuedTurn?.origin == TurnOrigin.USER
                 val pendingUser = turnQueue.hasPendingUser()
-                if (!stillInWindow && !runningUser && !pendingUser) {
+                if (!runningUser && !pendingUser) {
                     setUserForegroundState(false)
                     break
                 }
+                delay(2_000L)
             }
         }
     }
@@ -1168,6 +1206,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
         startIdleTicker()
         startCameraAwarenessLoop()
+        startFaceGazeLoop()
         browserController.onToastMessage = { msg -> showToast(msg, 2800L) }
         tools.stepRiskGuard = { toolName, stepArgs -> guard.authorize(toolName, stepArgs) }
         tools.onCustomToolsChanged = { refreshInternalRecords() }
@@ -1793,6 +1832,90 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveGeminiExtraApiKeys(rawText: String) {
+        val primary = _uiState.value.geminiConfig.apiKey
+        val extras = com.example.capabilities.models.ApiKeyPoolManager
+            .parseKeys(rawText)
+            .filterNot { it == primary.trim() }
+        _uiState.update {
+            it.copy(
+                geminiConfig = it.geminiConfig.copy(extraApiKeys = extras),
+                geminiModelsError = null,
+            )
+        }
+        viewModelScope.launch { store.saveGeminiExtraApiKeys(extras) }
+    }
+
+    fun saveOpenAiExtraApiKeys(rawText: String) {
+        val primary = _uiState.value.openAiConfig.apiKey
+        val extras = com.example.capabilities.models.ApiKeyPoolManager
+            .parseKeys(rawText)
+            .filterNot { it == primary.trim() }
+        _uiState.update {
+            it.copy(
+                openAiConfig = it.openAiConfig.copy(extraApiKeys = extras),
+                openAiModelsError = null,
+            )
+        }
+        viewModelScope.launch { store.saveOpenAiExtraApiKeys(extras) }
+    }
+
+    fun apiKeyPoolDigest(): String {
+        val st = _uiState.value
+        val pool = agentOrchestrator.healthManager.keyPool
+        val gDigest = pool.digest(BrainMode.GEMINI, st.geminiConfig.allApiKeys())
+        val oDigest = pool.digest(BrainMode.OPENAI_COMPATIBLE, st.openAiConfig.allApiKeys())
+        return listOf(gDigest, oDigest).filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    fun selectLocalModel(modelId: String) {
+        localLlm.selectModel(modelId)
+    }
+
+    fun downloadLocalModel(modelId: String = localLlm.state.value.selectedModelId) {
+        localLlm.downloadModel(modelId)
+    }
+
+    fun cancelLocalModelDownload() {
+        localLlm.cancelDownload()
+    }
+
+    fun importLocalModel(uri: Uri) {
+        viewModelScope.launch {
+            val res = localLlm.importFromUri(uri)
+            res.onSuccess { showToast(it, 3500L) }
+                .onFailure { showToast(it.message ?: "No se pudo importar el modelo.", 3500L) }
+        }
+    }
+
+    fun loadLocalModel() {
+        viewModelScope.launch {
+            val res = localLlm.ensureLoaded()
+            res.onSuccess { backend -> showToast("Modelo local listo ($backend).", 2800L) }
+                .onFailure { showToast(it.message ?: "Error al cargar el modelo local.", 3500L) }
+        }
+    }
+
+    fun unloadLocalModel() {
+        localLlm.unloadAsync()
+        showToast("Memoria RAM del modelo local liberada.", 2500L)
+    }
+
+    fun deleteLocalModel(modelId: String = localLlm.state.value.selectedModelId) {
+        viewModelScope.launch {
+            localLlm.deleteModel(modelId)
+            showToast("Archivo de modelo local eliminado.", 2500L)
+        }
+    }
+
+    fun setLocalPreferGpu(preferGpu: Boolean) {
+        localLlm.setPreferGpu(preferGpu)
+    }
+
+    fun setLocalAutoFallback(enabled: Boolean) {
+        localLlm.setAutoFallbackEnabled(enabled)
+    }
+
     fun selectGeminiModel(modelId: String) {
         val clean = modelId.trim().ifBlank { com.example.domain.GeminiApiConfig.DEFAULT_GEMINI_MODEL }
         _uiState.update {
@@ -2216,6 +2339,28 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     fun updateGazePointer(nx: Float, ny: Float) {
         val clampedX = nx.coerceIn(-1f, 1f)
         val clampedY = ny.coerceIn(-1f, 1f)
+        lastUserGazeTouchAtMs = System.currentTimeMillis()
+        lastFaceGazeX = clampedX
+        lastFaceGazeY = clampedY
+        val cur = _uiState.value
+        if (kotlin.math.abs(cur.gazeDragX - clampedX) < 0.015f &&
+            kotlin.math.abs(cur.gazeDragY - clampedY) < 0.015f
+        ) {
+            return
+        }
+        _uiState.update {
+            it.copy(
+                gazeDragX = clampedX,
+                gazeDragY = clampedY,
+            )
+        }
+    }
+
+    private fun applyCameraFaceGaze(nx: Float, ny: Float) {
+        val clampedX = nx.coerceIn(-1f, 1f)
+        val clampedY = ny.coerceIn(-1f, 1f)
+        lastFaceGazeX = clampedX
+        lastFaceGazeY = clampedY
         val cur = _uiState.value
         if (kotlin.math.abs(cur.gazeDragX - clampedX) < 0.015f &&
             kotlin.math.abs(cur.gazeDragY - clampedY) < 0.015f
@@ -4195,8 +4340,12 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             store.recordNotificationDecision(item.displayOrigin, item.appName, accepted = true)
             refreshInternalRecords()
         }
-        val suggestionTail = if (item.suggestedActions.isNotEmpty() && !item.isSensitiveOtp) {
-            val top = item.suggestedActions.take(2).joinToString(" o ") { it.label.lowercase() }
+        val followUpActions = item.suggestedActions.filter {
+            it.kind != com.example.notifications.NotificationActionKind.READ_ALOUD &&
+                !it.label.contains("viva voz", ignoreCase = true)
+        }
+        val suggestionTail = if (followUpActions.isNotEmpty() && !item.isSensitiveOtp) {
+            val top = followUpActions.take(2).joinToString(" o ") { it.label.lowercase() }
             " ¿Quieres que intente $top?"
         } else ""
         val spoken = item.safeVoiceSummary + suggestionTail
@@ -4964,10 +5113,16 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     fun saveUserPublicProfile(profile: UserPublicNetworkingProfile, announceToCircle: Boolean = true) {
         viewModelScope.launch {
             val sent = networkingManager.saveLocalPublicProfile(profile, announceToCircle = announceToCircle)
+            val dirResult = runCatching { swarmHub.syncPublicDirectory(profile) }.getOrNull()
+            val dirSuffix = when {
+                dirResult?.getOrNull() == true -> " y publicado en el directorio público."
+                dirResult?.isSuccess == true && !profile.discoverableInCircle -> " (retirado del directorio público)."
+                else -> ""
+            }
             val msg = if (announceToCircle && profile.discoverableInCircle) {
-                "Perfil público guardado y anunciado a $sent MUR(s) en línea."
+                "Perfil público guardado, anunciado a $sent MUR(s) en línea$dirSuffix"
             } else {
-                "Perfil público guardado localmente."
+                "Perfil público guardado localmente$dirSuffix"
             }
             showToast(msg, 3500L)
         }
@@ -5279,6 +5434,49 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            "publish_directory" -> {
+                val prof = networkingManager.state.value.localPublicProfile
+                if (!prof.isConfigured) {
+                    "Tu perfil público laboral aún no tiene rol, servicios ni habilidades configuradas."
+                } else {
+                    val res = swarmHub.syncPublicDirectory(prof)
+                    res.fold(
+                        onSuccess = { published ->
+                            if (published) {
+                                "Perfil público (sin PII) publicado en el directorio opt-in del círculo."
+                            } else {
+                                "Perfil retirado del directorio opt-in porque 'discoverableInCircle' está desactivado."
+                            }
+                        },
+                        onFailure = { err ->
+                            "No pude actualizar el directorio público en la nube: ${err.message ?: "requiere Google Sign-In y red"}."
+                        },
+                    )
+                }
+            }
+            "discover_directory" -> {
+                val query = title.trim().ifBlank { details.trim() }
+                val res = swarmHub.discoverCircleDirectory(query = query, importAsPending = true)
+                res.fold(
+                    onSuccess = { matches ->
+                        if (matches.isEmpty()) {
+                            "No encontré otros MURs opt-in en el directorio para \"$query\"."
+                        } else {
+                            buildString {
+                                appendLine("MURs opt-in encontrados en el directorio (${matches.size}, añadidos como PENDIENTES hasta verificar código SAS):")
+                                matches.forEach { m ->
+                                    val zone = m.zoneOrCity.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                                    val head = m.headline.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                                    appendLine("- ${m.publicDisplayName} (${m.murName}, peer_id=${m.peerId})$head$zone | Habilidades: ${m.skillsSummary}")
+                                }
+                            }.trim()
+                        }
+                    },
+                    onFailure = { err ->
+                        "No pude consultar el directorio público en la nube: ${err.message ?: "requiere Google Sign-In y red"}."
+                    },
+                )
+            }
             else -> {
                 val st = networkingManager.state.value
                 val active = st.bulletinPosts.filterNot { it.isExpired() }
@@ -5484,6 +5682,10 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppForegrounded() {
         appInForeground = true
+        backgroundedAtMs = 0L
+        localModelIdleUnloadJob?.cancel()
+        localModelIdleUnloadJob = null
+        lastTouchInteractionAtMs = System.currentTimeMillis()
         com.example.capabilities.background.SwarmRecoveryWorker.cancel(getApplication())
         browserController.onAppForegrounded()
         sleepManager.markAwake()
@@ -5525,7 +5727,9 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         appInForeground = false
+        backgroundedAtMs = System.currentTimeMillis()
         com.example.capabilities.config.MurMemoryManager.trimOnBackground()
+        scheduleLocalModelIdleUnload()
         browserController.onAppBackgrounded()
         viewModelScope.launch { refreshResourcePolicy(triggerAutoCare = false) }
         val ecoThrottle = latestResourcePolicy?.accelerometerUiThrottleMs ?: 750L
@@ -5688,8 +5892,12 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         com.example.capabilities.config.MurMemoryManager.unregister("browser")
+        com.example.capabilities.config.MurMemoryManager.unregister("litert_lm")
+        localLlm.shutdown()
+        localModelIdleUnloadJob?.cancel()
         idleTickerJob?.cancel()
         cameraLoopJob?.cancel()
+        faceGazeLoopJob?.cancel()
         userForegroundJob?.cancel()
         proximityJob?.cancel()
         if (!_uiState.value.backgroundPresenceEnabled) {
@@ -6177,6 +6385,15 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setCameraGazeIntervalSeconds(seconds: Int) {
+        val norm = com.example.capabilities.vision.CameraAttentionPolicy.normalizeGazeIntervalSeconds(seconds)
+        viewModelScope.launch {
+            configStore.update { it.copy(cameraGazeIntervalSec = norm) }
+            cameraAwarenessManager.refreshPermissionAndConfig(configStore.current())
+            showToast("Seguimiento inteligente cada ${norm}s (activado por sensores/toque).", 2800L)
+        }
+    }
+
     fun setCameraLensPreference(pref: com.example.capabilities.vision.CameraLensPreference) {
         viewModelScope.launch {
             configStore.update { it.copy(cameraLensPreference = pref.id) }
@@ -6390,21 +6607,166 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     private var idleTickerJob: Job? = null
     private var cameraLoopJob: Job? = null
+    private var faceGazeLoopJob: Job? = null
+    private var lastFaceGazeX: Float = 0f
+    private var lastFaceGazeY: Float = 0f
+    private var lastUserGazeTouchAtMs: Long = 0L
+
+    private fun scheduleLocalModelIdleUnload() {
+        localModelIdleUnloadJob?.cancel()
+        if (!localLlm.state.value.isReady && !localLlm.state.value.isBusy) return
+        localModelIdleUnloadJob = viewModelScope.launch {
+            val graceMs = ResourcePolicyEngine.LOCAL_LLM_BG_IDLE_UNLOAD_MS
+            delay(graceMs)
+            while (isActive && !appInForeground && (localLlm.state.value.isReady || localLlm.state.value.isBusy)) {
+                val now = System.currentTimeMillis()
+                val dev = withContext(Dispatchers.IO) { sampleDeviceResourceState() }
+                val activeSwarmDialogue = swarmHub.isDialogueTurnActive ||
+                    swarmState.value.dialogue.threads.any { it.active && !it.endedByMur && !it.pausedByUser }
+                val bgIdleMs = (now - maxOf(backgroundedAtMs, localLlm.lastUsedAtMs())).coerceAtLeast(0L)
+                if (ResourcePolicyEngine.shouldUnloadLocalModelOnIdle(
+                        appInForeground = appInForeground,
+                        backgroundIdleMs = bgIdleMs,
+                        isSwarmDialogueActive = activeSwarmDialogue,
+                        isLowMemory = dev.isLowMemory,
+                    )
+                ) {
+                    localLlm.unload()
+                    break
+                }
+                delay(60_000L)
+            }
+        }
+    }
 
     private fun startCameraAwarenessLoop() {
         cameraLoopJob?.cancel()
         cameraLoopJob = viewModelScope.launch {
             while (isActive) {
-                val cameraEnabled = cameraAwarenessManager.state.value.enabled
-                delay(if (cameraEnabled && appInForeground) 45_000L else 90_000L)
+                if (!cameraAwarenessManager.state.value.enabled) {
+                    // Cero wakeups de CPU mientras la conciencia visual está desactivada.
+                    cameraAwarenessManager.state.first { it.enabled }
+                    continue
+                }
+                delay(if (appInForeground) 45_000L else 120_000L)
                 if (!cameraAwarenessManager.state.value.enabled || !appInForeground) continue
                 val st = _uiState.value
+                val snap = sensorHub.snapshot.value
+                val nowMs = System.currentTimeMillis()
+                val presenceOk = com.example.capabilities.vision.FaceGazeMath.shouldCaptureSmartGlance(
+                    sensorsEnabled = st.sensorsEnabled && snap.sensorsEnabled,
+                    proximityNear = snap.proximityNear,
+                    orientation = snap.orientation,
+                    motionLevelMs2 = snap.motionLevelMs2,
+                    lastMotionOrShakeAtMs = maxOf(snap.lastMotionAtMs, snap.lastShakeAtMs),
+                    lastTouchOrInteractionAtMs = maxOf(lastTouchInteractionAtMs, lastUserGazeTouchAtMs),
+                    isConversing = st.status != PresenceStatus.IDLE,
+                    nowMs = nowMs,
+                )
                 if (st.status == PresenceStatus.IDLE &&
                     st.pendingApproval == null &&
                     st.diagnosticSession == null &&
+                    presenceOk &&
                     cameraAwarenessManager.isPeriodicCheckDue()
                 ) {
                     runCatching { runPeriodicCameraCheck(isManual = false) }
+                }
+            }
+        }
+    }
+
+    /**
+     * "Smart Glances" por cámara frontal (15 s – 45 s configurables):
+     * se dispara únicamente cuando los sensores físicos (acelerómetro/proximidad) o una
+     * interacción táctil/conversacional reciente detectan presencia activa del usuario.
+     */
+    private fun startFaceGazeLoop() {
+        faceGazeLoopJob?.cancel()
+        faceGazeLoopJob = viewModelScope.launch {
+            while (isActive) {
+                val camState = cameraAwarenessManager.state.value
+                if (!camState.enabled || !camState.hasPermission) {
+                    cameraAwarenessManager.state.first { it.enabled && it.hasPermission }
+                    continue
+                }
+                val st = _uiState.value
+                val isConversing = st.status == PresenceStatus.LISTENING ||
+                    st.status == PresenceStatus.SPEAKING ||
+                    st.status == PresenceStatus.THINKING
+                val resolvedProfile = latestResourcePolicy?.resolvedProfile
+                    ?: com.example.capabilities.config.PowerProfile.BALANCED
+                val intervalMs = com.example.capabilities.vision.FaceGazeMath.computeIntervalMs(
+                    resolvedProfile = resolvedProfile,
+                    isConversing = isConversing,
+                    configuredIntervalSec = camState.gazeIntervalSeconds,
+                )
+                delay(intervalMs)
+
+                val nowMs = System.currentTimeMillis()
+                val nowSt = _uiState.value
+                val nowConversing = nowSt.status == PresenceStatus.LISTENING ||
+                    nowSt.status == PresenceStatus.SPEAKING ||
+                    nowSt.status == PresenceStatus.THINKING
+                val stageOccluded = nowSt.inspectorOpen ||
+                    nowSt.notificationBridgeOpen ||
+                    nowSt.documentsSheetOpen ||
+                    nowSt.networkingSheetOpen ||
+                    nowSt.browser.visible
+                val userTouchedRecently = (nowMs - lastUserGazeTouchAtMs) < 8_000L
+                val isSleeping = sleepManager.state.value.phase == com.example.capabilities.background.SleepPhase.SLEEPING
+                if (!appInForeground ||
+                    stageOccluded ||
+                    isSleeping ||
+                    userTouchedRecently ||
+                    nowSt.diagnosticSession != null ||
+                    nowSt.activePose != null ||
+                    !cameraAwarenessManager.state.value.enabled
+                ) {
+                    continue
+                }
+
+                val snap = sensorHub.snapshot.value
+                val presenceDetected = com.example.capabilities.vision.FaceGazeMath.shouldCaptureSmartGlance(
+                    sensorsEnabled = nowSt.sensorsEnabled && snap.sensorsEnabled,
+                    proximityNear = snap.proximityNear,
+                    orientation = snap.orientation,
+                    motionLevelMs2 = snap.motionLevelMs2,
+                    lastMotionOrShakeAtMs = maxOf(snap.lastMotionAtMs, snap.lastShakeAtMs),
+                    lastTouchOrInteractionAtMs = maxOf(lastTouchInteractionAtMs, lastUserGazeTouchAtMs),
+                    isConversing = nowConversing,
+                    nowMs = nowMs,
+                )
+                if (!presenceDetected) {
+                    if (kotlin.math.abs(lastFaceGazeX) > 0.01f || kotlin.math.abs(lastFaceGazeY) > 0.01f) {
+                        val (dx, dy) = com.example.capabilities.vision.FaceGazeMath.decayTowardCenter(
+                            curX = lastFaceGazeX,
+                            curY = lastFaceGazeY,
+                        )
+                        applyCameraFaceGaze(dx, dy)
+                    }
+                    continue
+                }
+
+                when (val sample = cameraAwarenessManager.sampleFrontFaceGaze()) {
+                    is com.example.capabilities.vision.FaceGazeSample.Found -> {
+                        val (sx, sy) = com.example.capabilities.vision.FaceGazeMath.smoothAndDeadzone(
+                            prevX = lastFaceGazeX,
+                            prevY = lastFaceGazeY,
+                            targetX = sample.targetX,
+                            targetY = sample.targetY,
+                        )
+                        applyCameraFaceGaze(sx, sy)
+                    }
+                    is com.example.capabilities.vision.FaceGazeSample.NoFace -> {
+                        if (kotlin.math.abs(lastFaceGazeX) > 0.01f || kotlin.math.abs(lastFaceGazeY) > 0.01f) {
+                            val (dx, dy) = com.example.capabilities.vision.FaceGazeMath.decayTowardCenter(
+                                curX = lastFaceGazeX,
+                                curY = lastFaceGazeY,
+                            )
+                            applyCameraFaceGaze(dx, dy)
+                        }
+                    }
+                    is com.example.capabilities.vision.FaceGazeSample.Skipped -> Unit
                 }
             }
         }
@@ -6649,6 +7011,8 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             (args[key] as? JsonPrimitive)?.booleanOrNull
         fun floatArg(key: String): Float? =
             (args[key] as? JsonPrimitive)?.content?.toFloatOrNull()
+        fun intArg(key: String): Int? =
+            (args[key] as? JsonPrimitive)?.content?.toIntOrNull()
 
         val guide = strArg("open_settings_guide")?.lowercase()
         when (guide) {
@@ -6687,6 +7051,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
         if (cleanAction == "tune") {
             val wantCamera = boolArg("camera_awareness")
+            val wantGazeSec = intArg("camera_gaze_seconds")
             configStore.update { cur ->
                 MurSelfCareEngine.applySafeComfortTuning(
                     current = cur,
@@ -6703,6 +7068,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     quietHoursEnd = strArg("quiet_hours_end"),
                     proactiveLevel = strArg("proactive_level"),
                     cameraAwarenessEnabled = wantCamera,
+                    cameraGazeSeconds = wantGazeSec,
                 )
             }
             val cfg = configStore.current()
@@ -6710,7 +7076,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             sensorHub.setSensorsEnabled(cfg.sensorsEnabled)
             sensorHub.setBackgroundPresenceFlag(cfg.backgroundPresenceEnabled)
             com.example.ui.hologram.HologramBus.setEnabled(cfg.hologramEnabled)
-            if (wantCamera != null) {
+            if (wantCamera != null || wantGazeSec != null) {
                 cameraAwarenessManager.refreshPermissionAndConfig(cfg)
             }
             _uiState.update {

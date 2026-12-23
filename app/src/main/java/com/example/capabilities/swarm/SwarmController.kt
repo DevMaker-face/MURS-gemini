@@ -40,4 +40,7 @@ interface SwarmController {
     suspend fun sendWorkspaceFile(peerId: String, relativePath: String, note: String = ""): String =
         "Envío de archivos no disponible."
     fun listShareableFiles(): List<com.example.capabilities.pc.PcFileEntry> = emptyList()
+    suspend fun introducePeer(targetPeerId: String, recommendedPeerId: String, note: String = ""): String =
+        "Presentación entre pares no disponible."
+    fun describeRelationships(): String = "Sin memoria relacional disponible."
 }

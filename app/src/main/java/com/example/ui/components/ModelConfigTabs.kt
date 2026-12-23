@@ -111,6 +111,16 @@ internal fun ModelConfigTab(
     clusterHealth: List<ModelHealthRecord> = emptyList(),
     clusterProbing: Boolean = false,
     onProbeClusterHealth: () -> Unit = {},
+    localLlmState: com.example.capabilities.local.LocalLlmState = com.example.capabilities.local.LocalLlmState(),
+    onSelectLocalModel: (String) -> Unit = {},
+    onDownloadLocalModel: (String) -> Unit = {},
+    onCancelLocalModelDownload: () -> Unit = {},
+    onImportLocalModel: () -> Unit = {},
+    onLoadLocalModel: () -> Unit = {},
+    onUnloadLocalModel: () -> Unit = {},
+    onDeleteLocalModel: (String) -> Unit = {},
+    onToggleLocalGpu: (Boolean) -> Unit = {},
+    onToggleLocalAutoFallback: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -209,34 +219,48 @@ internal fun ModelConfigTab(
             }
 
             BrainMode.LOCAL -> SettingsSection(
-                title = "Modo sin conexión",
-                subtitle = "Respuestas locales sin consumir API",
+                title = "Modo sin conexión (LiteRT-LM)",
+                subtitle = "IA real en tu teléfono sin red ni consumo de API",
                 icon = Icons.Filled.Key,
                 accent = Aqua,
                 testTag = "model_section_provider",
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Ink.copy(alpha = 0.62f),
-                    border = BorderStroke(1.dp, Line),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Modo local sin conexión",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Aqua,
-                        )
-                        Text(
-                            text = "Usa respuestas básicas integradas y voz del dispositivo, sin consumir ninguna API.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Muted,
-                        )
-                    }
-                }
+                LocalLlmCard(
+                    state = localLlmState,
+                    onSelectModel = onSelectLocalModel,
+                    onDownload = onDownloadLocalModel,
+                    onCancelDownload = onCancelLocalModelDownload,
+                    onImportFile = onImportLocalModel,
+                    onLoad = onLoadLocalModel,
+                    onUnload = onUnloadLocalModel,
+                    onDelete = onDeleteLocalModel,
+                    onToggleGpu = onToggleLocalGpu,
+                    onToggleAutoFallback = onToggleLocalAutoFallback,
+                )
+            }
+        }
+
+        // Respaldo offline LiteRT-LM visible también en modos en la nube
+        if (brainMode != BrainMode.LOCAL) {
+            SettingsSection(
+                title = "Respaldo local offline (LiteRT-LM)",
+                subtitle = "Qwen3 0.6B / Gemma 4 E2B cuando no hay red o se agotan las cuotas",
+                icon = Icons.Filled.CloudDownload,
+                accent = Aqua,
+                testTag = "model_section_local_fallback",
+            ) {
+                LocalLlmCard(
+                    state = localLlmState,
+                    onSelectModel = onSelectLocalModel,
+                    onDownload = onDownloadLocalModel,
+                    onCancelDownload = onCancelLocalModelDownload,
+                    onImportFile = onImportLocalModel,
+                    onLoad = onLoadLocalModel,
+                    onUnload = onUnloadLocalModel,
+                    onDelete = onDeleteLocalModel,
+                    onToggleGpu = onToggleLocalGpu,
+                    onToggleAutoFallback = onToggleLocalAutoFallback,
+                )
             }
         }
 
@@ -429,11 +453,24 @@ private fun GeminiByokCard(
                 }
             }
 
+            val geminiKeyCount = config.allApiKeys().size
             TextField(
                 value = config.apiKey,
                 onValueChange = onUpdateApiKey,
-                label = { Text("Gemini API Key (AIza…)", fontSize = 11.sp) },
-                singleLine = true,
+                label = { Text("Gemini API Key(s) — separa varias con coma", fontSize = 11.sp) },
+                supportingText = {
+                    Text(
+                        text = if (geminiKeyCount > 1) {
+                            "Pool activo: $geminiKeyCount claves con rotación automática ante cuotas/429"
+                        } else {
+                            "Puedes pegar varias claves separadas por coma o salto de línea para rotación automática"
+                        },
+                        color = if (geminiKeyCount > 1) Aqua else Muted,
+                        fontSize = 10.sp,
+                    )
+                },
+                singleLine = false,
+                maxLines = 3,
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(
@@ -673,16 +710,35 @@ private fun ExternalProviderCard(
                     .testTag("openai_base_url_input"),
             )
 
+            val openAiKeyCount = config.allApiKeys().size
             TextField(
                 value = config.apiKey,
                 onValueChange = { onUpdateEndpoint(config.baseUrl, it) },
                 label = {
                     Text(
-                        text = if (activeProvider?.auth == "local") "API Key (opcional en local)" else "Tu API Key del proveedor",
+                        text = if (activeProvider?.auth == "local") {
+                            "API Key (opcional en local)"
+                        } else {
+                            "API Key(s) del proveedor — separa varias con coma"
+                        },
                         fontSize = 11.sp,
                     )
                 },
-                singleLine = true,
+                supportingText = if (activeProvider?.auth != "local") {
+                    {
+                        Text(
+                            text = if (openAiKeyCount > 1) {
+                                "Pool activo: $openAiKeyCount claves con rotación automática ante cuotas/429"
+                            } else {
+                                "Admite múltiples claves separadas por coma o línea para mayor disponibilidad"
+                            },
+                            color = if (openAiKeyCount > 1) Aqua else Muted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                } else null,
+                singleLine = false,
+                maxLines = 3,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(

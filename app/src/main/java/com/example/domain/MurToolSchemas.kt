@@ -112,11 +112,30 @@ object MurToolSchemas {
         ),
         ToolDef(
             name = "tasks_update",
-            description = "Actualiza el estado de una tarea existente y deja una nota.",
+            description = "Actualiza el estado de una tarea existente y deja una nota. Si tiene plan activo, bloquea el cierre 'done' hasta verificar evidencia de todos los hitos esenciales.",
             params = listOf(
                 ParamDef("id", "string", "Id de la tarea."),
-                ParamDef("status", "string", "todo, doing o done.", required = false),
-                ParamDef("note", "string", "Qué se avanzó.", required = false),
+                ParamDef("status", "string", "todo, doing, blocked o done.", required = false),
+                ParamDef("note", "string", "Qué se avanzó o evidencia.", required = false),
+                ParamDef("blocker_reason", "string", "Motivo del bloqueo cuando status sea blocked.", required = false),
+            ),
+        ),
+        ToolDef(
+            name = "tasks_plan",
+            description = "Consulta, adapta dinámicamente, actualiza subtareas con evidencia o verifica el cumplimiento real del plan autónomo de una tarea.",
+            params = listOf(
+                ParamDef("id", "string", "Id de la tarea."),
+                ParamDef("action", "string", "Acción sobre el plan.", enumValues = listOf("view", "update_subtask", "revise", "verify")),
+                ParamDef("subtask_id", "string", "Id de la subtarea (para update_subtask o skip en revise).", required = false),
+                ParamDef("status", "string", "Nuevo estado de la subtarea.", required = false, enumValues = listOf("pending", "in_progress", "done", "blocked", "skipped")),
+                ParamDef("evidence", "string", "Evidencia real verificada (ruta de archivo, resultado o prueba).", required = false),
+                ParamDef("summary", "string", "Resumen breve del avance de la subtarea.", required = false),
+                ParamDef("blocker_reason", "string", "Motivo del bloqueo si aplica.", required = false),
+                ParamDef("reason", "string", "Motivo de la revisión adaptativa del plan (para revise).", required = false),
+                ParamDef("add_title", "string", "Título de una nueva subtarea a añadir al plan (para revise).", required = false),
+                ParamDef("add_stage", "string", "Etapa de la nueva subtarea.", required = false, enumValues = listOf("analysis", "preparation", "execution", "verification", "delivery")),
+                ParamDef("add_tool", "string", "Herramienta sugerida para la nueva subtarea.", required = false),
+                ParamDef("skip_subtask_id", "string", "Id de subtarea NO esencial a omitir (para revise).", required = false),
             ),
         ),
         ToolDef(
@@ -651,6 +670,16 @@ object MurToolSchemas {
             ),
         ),
         ToolDef(
+            name = "presentation_generate",
+            description = "Genera una presentación profesional con IMÁGENES REALES INCRUSTADAS (Base64 offline) y gráficos vectoriales en un archivo HTML autocontenido, verifica integridad sin enlaces externos rotos y la proyecta en el escenario.",
+            params = listOf(
+                ParamDef("title", "string", "Título principal de la presentación."),
+                ParamDef("content", "string", "Diapositivas en Markdown separadas por '---'. Admite ![alt](url_o_ruta) e [IMAGEN: descripción o tema]."),
+                ParamDef("theme_accent", "string", "Color de acento hexadecimal opcional (ej. #5EEAD4, #F59E0B).", required = false),
+                ParamDef("fetch_remote_images", "boolean", "Si true (por defecto), descarga imágenes explícitas o busca fotografías en Wikimedia Commons; si falla, genera gráficos PNG locales.", required = false),
+            ),
+        ),
+        ToolDef(
             name = "pc_install",
             description = "Instala un programa, paquete o dependencia en tu PC o máquina Linux (Node.js npm, Python pip, o Termux pkg).",
             params = listOf(
@@ -719,12 +748,12 @@ object MurToolSchemas {
         ),
         ToolDef(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado), list_files (archivos compartibles dentro de workspace/), send_file (enviar un archivo colaborativo de workspace/ a un par aprobado; máx. 1 MB, nunca fuera del PC del MUR), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card/import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales ni secretos.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve, revoke, forget, rename, ping, send (mensaje cifrado a un par aprobado; si está offline queda en cola hasta reconectar), list_files (archivos compartibles dentro de workspace/), send_file (archivo de workspace/, máx. 1 MB), introduce (presentar a un par aprobado 'name' ante otro aprobado 'peer_id' usando solo su tarjeta pública), relationships (ver historial/confianza con pares), conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card/import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales ni secretos.",
             params = listOf(
-                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
-                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR (para approve/send/send_file/dialogue/channel_invite; vacío para rename propio, list, list_files, export_card o channel_create).", required = false),
-                ParamDef("name", "string", "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file) o channelId (channel_invite/join/leave/remove/send).", required = false),
-                ParamDef("message", "string", "Texto para send/channel_send, nota opcional para send_file o tarjeta mur-card://v1/... para import_card.", required = false),
+                ParamDef("action", "string", "Acción a realizar.", enumValues = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "introduce", "relationships", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send")),
+                ParamDef("peer_id", "string", "peer_id (o nombre) del MUR destinatario (approve/send/send_file/introduce/dialogue/channel_invite; vacío para rename propio, list, list_files, relationships, export_card o channel_create).", required = false),
+                ParamDef("name", "string", "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file), peer_id del MUR recomendado (introduce) o channelId (channel_invite/join/leave/remove/send).", required = false),
+                ParamDef("message", "string", "Texto para send/channel_send, motivo de presentación para introduce, nota opcional para send_file o tarjeta mur-card://v1/... para import_card.", required = false),
             ),
         ),
         ToolDef(
@@ -736,6 +765,16 @@ object MurToolSchemas {
                 ParamDef("category", "string", "Categoría del bloqueo.", required = false, enumValues = listOf("offensive", "dangerous", "spam", "deceptive", "prompt_injection", "harassment", "other")),
                 ParamDef("reason", "string", "Motivo breve y verificable.", required = false),
                 ParamDef("ttl_minutes", "integer", "Minutos de expiración opcional (omite para permanente).", required = false),
+            ),
+        ),
+        ToolDef(
+            name = "circle_board",
+            description = "Opera sobre el Tablón público y el Directorio opt-in del círculo de MURs (NO es búsqueda web): publish_from_profile, publish, list, sync, search_circle, publish_directory (publica perfil laboral sin PII en directorio nube si discoverableInCircle=true) o discover_directory (descubre pares opt-in afines por habilidades/zona y los deja como pendientes de aprobación SAS).",
+            params = listOf(
+                ParamDef("action", "string", "Acción del círculo.", enumValues = listOf("publish_from_profile", "publish", "list", "sync", "search_circle", "publish_directory", "discover_directory")),
+                ParamDef("kind", "string", "Tipo de anuncio para publish.", required = false, enumValues = listOf("SEEKING_WORK", "OFFERING_SERVICE", "SEEKING_SERVICE", "OPPORTUNITY")),
+                ParamDef("title", "string", "Título del anuncio o consulta de habilidades/zona para search_circle y discover_directory (sin datos privados).", required = false),
+                ParamDef("details", "string", "Resumen público laboral o detalles (sin teléfono, correo ni dirección privada).", required = false),
             ),
         ),
         ToolDef(
@@ -765,6 +804,7 @@ object MurToolSchemas {
                 ParamDef("hologram_enabled", "boolean", "Activa o desactiva la proyección holográfica.", required = false),
                 ParamDef("voice_silent_mode", "boolean", "Activa o desactiva el modo silencioso del Enjambre.", required = false),
                 ParamDef("camera_awareness", "boolean", "Activa o desactiva la mirada periódica por cámara (requiere permiso).", required = false),
+                ParamDef("camera_gaze_seconds", "integer", "Cadencia en segundos (15 a 45) del seguimiento de mirada inteligente activado por sensores/toque.", required = false),
                 ParamDef("proactive_level", "string", "Nivel de iniciativa en rutinas: off, low, default o high.", required = false, enumValues = listOf("off", "low", "default", "high")),
                 ParamDef("quiet_hours_start", "string", "Inicio de silencio nocturno (HH:mm).", required = false),
                 ParamDef("quiet_hours_end", "string", "Fin de silencio nocturno (HH:mm).", required = false),
@@ -836,4 +876,29 @@ object MurToolSchemas {
         }
         return array
     }
+
+    fun allToolNames(): Set<String> = definitions.mapTo(linkedSetOf()) { it.name }
+
+    /**
+     * Resumen ultracompacto de herramientas permitidas (1 línea por tool) optimizado para
+     * modelos locales compactos (Qwen3 0.6B / Gemma 4 E2B).
+     */
+    fun compactSpecLines(allowedNames: Set<String>, limit: Int = 5): List<String> =
+        definitions
+            .asSequence()
+            .filter { it.name in allowedNames }
+            .take(limit)
+            .map { def ->
+                val paramsText = if (def.params.isEmpty()) {
+                    "{}"
+                } else {
+                    def.params.take(4).joinToString(", ") { p ->
+                        val enums = p.enumValues?.takeIf { it.isNotEmpty() }?.let { "(${it.joinToString("|")})" }.orEmpty()
+                        val req = if (p.required) "" else "?"
+                        "${p.name}$req$enums"
+                    }
+                }
+                "- ${def.name} {$paramsText}: ${def.description.take(90)}"
+            }
+            .toList()
 }

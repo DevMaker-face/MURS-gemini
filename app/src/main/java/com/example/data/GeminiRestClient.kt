@@ -220,14 +220,16 @@ class GeminiRestClient(
         history: List<ChatMessage>,
         userText: String,
         openAiToolsJson: JSONArray,
-        maxRounds: Int = 10,
+        maxRounds: Int = 12,
         onToolsUnsupported: (() -> Unit)? = null,
         onToolExecuted: suspend (name: String, args: Map<String, JsonElement>) -> String,
         /** Añade la herramienta de cierre explícito mur_reply (turno cerrado sólo por tool call). */
         replyToolEnabled: Boolean = false,
+        /** Permite rotar a otra API key válida en mitad del turno ante 429/cuota/401/5xx sin perder las rondas previas. */
+        onRetryableKeyRotate: ((failedKey: String, httpCode: Int, errorBody: String) -> String?)? = null,
     ): ChatOutcome = withContext(Dispatchers.IO) {
-        val key = normalizeApiKey(apiKey)
-        if (key.isBlank()) {
+        var activeKey = normalizeApiKey(apiKey)
+        if (activeKey.isBlank()) {
             throw IllegalArgumentException(
                 "Configura tu API Key gratuita de Gemini en el panel → Modelo (o cambia a otro proveedor / Local).",
             )
@@ -303,14 +305,26 @@ class GeminiRestClient(
             }
 
             var resp = withTurnTimeout {
-                executePost(endpoint, key, payload.toString())
+                executePost(endpoint, activeKey, payload.toString())
+            }
+            var keyRotations = 0
+            while (resp.code !in 200..299 && keyRotations < 4 && onRetryableKeyRotate != null &&
+                (resp.code == 429 || resp.code == 401 || resp.code == 403 || resp.code in 500..599)
+            ) {
+                val nextKey = onRetryableKeyRotate(activeKey, resp.code, resp.body)?.let(::normalizeApiKey)
+                if (nextKey.isNullOrBlank() || nextKey == activeKey) break
+                activeKey = nextKey
+                keyRotations++
+                resp = withTurnTimeout {
+                    executePost(endpoint, activeKey, payload.toString())
+                }
             }
             if (forcedAction && resp.code in 400..422) {
                 // Sin soporte de mode=ANY: reintenta en AUTO.
                 forcedAction = false
                 payload.remove("toolConfig")
                 resp = withTurnTimeout {
-                    executePost(endpoint, key, payload.toString())
+                    executePost(endpoint, activeKey, payload.toString())
                 }
             }
             if (allowTools && resp.code == 400 && looksLikeToolsUnsupported(resp.body)) {
@@ -318,7 +332,7 @@ class GeminiRestClient(
                 onToolsUnsupported?.invoke()
                 payload.remove("tools")
                 resp = withTurnTimeout {
-                    executePost(endpoint, key, payload.toString())
+                    executePost(endpoint, activeKey, payload.toString())
                 }
             }
             if (resp.code !in 200..299) {
@@ -542,7 +556,7 @@ class GeminiRestClient(
                 )
             }
             val summaryResp = runCatching {
-                withTurnTimeout { executePost(endpoint, key, summaryPayload.toString()) }
+                withTurnTimeout { executePost(endpoint, activeKey, summaryPayload.toString()) }
             }.getOrNull()
             if (summaryResp != null && summaryResp.code in 200..299) {
                 val parts = JSONObject(summaryResp.body).optJSONArray("candidates")

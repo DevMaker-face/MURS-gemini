@@ -83,7 +83,10 @@ class SwarmInboxStore(
     private fun persist(list: List<SwarmInboxMessage>) {
         runCatching {
             if (!storageDir.exists()) storageDir.mkdirs()
-            file.writeText(json.encodeToString(SwarmInboxFile(messages = list)))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(
+                file,
+                json.encodeToString(SwarmInboxFile(messages = list)),
+            )
         }
     }
 }

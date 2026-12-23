@@ -137,6 +137,9 @@ class ModelClusterHealthManager(
     private val storageFile = File(storageDir, "model_cluster_health.json")
     private val fileLock = Any()
 
+    /** Pool centralizado de credenciales múltiples por proveedor (rotación LRU + enfriamiento por cuota). */
+    val keyPool = ApiKeyPoolManager(storageDir = storageDir, clockMs = clockMs)
+
     private var syncMeta: CatalogSyncMeta = CatalogSyncMeta()
     private val _records = MutableStateFlow<List<ModelHealthRecord>>(emptyList())
     val records: StateFlow<List<ModelHealthRecord>> = _records.asStateFlow()

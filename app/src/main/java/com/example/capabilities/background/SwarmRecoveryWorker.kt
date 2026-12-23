@@ -43,7 +43,7 @@ class SwarmRecoveryWorker(
         val orchestrator = MurAgentOrchestrator(
             context = applicationContext,
             store = headless.store,
-            toolExecutor = { name, args -> headless.tools.execute(name, args) },
+            toolExecutor = { name, args -> headless.guardedExecute(name, args) },
             toolsJsonProvider = { headless.tools.openAiToolsJson() },
             onMurWakeUp = { msg ->
                 runCatching {

@@ -218,7 +218,10 @@ class SwarmPeerRegistry(
     private fun persist(list: List<SwarmPeerRecord>) {
         runCatching {
             if (!storageDir.exists()) storageDir.mkdirs()
-            file.writeText(json.encodeToString(SwarmPeersFile(records = list)))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(
+                file,
+                json.encodeToString(SwarmPeersFile(records = list)),
+            )
         }
     }
 

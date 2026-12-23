@@ -19,6 +19,11 @@ enum class SubAgentRole(val id: String, val labelEs: String) {
     RESEARCHER("researcher", "Investigación"),
     CODER("coder", "Programación PC"),
     WRITER("writer", "Redacción Docs"),
+    MESSAGING("messaging", "Mensajería"),
+    MEDIA("media", "Navegador y medios"),
+    PRESENTER("presenter", "Presentaciones"),
+    SWARM("swarm", "Enjambre y red"),
+    SYSTEM("system", "Dispositivo y ajustes"),
     GENERAL("general", "Asistente PC");
 
     companion object {
@@ -26,6 +31,11 @@ enum class SubAgentRole(val id: String, val labelEs: String) {
             "researcher", "investigador", "investigacion", "research" -> RESEARCHER
             "coder", "programador", "programacion", "code", "dev" -> CODER
             "writer", "redactor", "redaccion", "doc", "docs" -> WRITER
+            "messaging", "mensajeria", "notificaciones", "whatsapp", "correo", "email" -> MESSAGING
+            "media", "multimedia", "video", "youtube", "browser", "navegador" -> MEDIA
+            "presenter", "presentacion", "presentaciones", "slides", "diapositivas" -> PRESENTER
+            "swarm", "enjambre", "red", "networking", "peers" -> SWARM
+            "system", "sistema", "dispositivo", "ajustes", "device", "avatar", "pose" -> SYSTEM
             else -> GENERAL
         }
     }
@@ -98,6 +108,9 @@ data class SubAgentSession(
     val lastReport: AgentReport? = null,
     val peerAgentIds: List<String> = emptyList(),
     val evaluatedByMur: Boolean = false,
+    val planJson: String = "",
+    val blockerReason: String = "",
+    val verified: Boolean = false,
 )
 
 /**
@@ -161,16 +174,17 @@ object ModelRouter {
         healthMap: Map<String, ModelHealthRecord> = emptyMap(),
         requireTools: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
+        precomputedAssessment: ComplexityAssessment? = null,
     ): List<RouteChoice> {
         if (preferredMode == BrainMode.LOCAL) return emptyList()
 
-        val assessment = ComplexityClassifier.classify(userText)
+        val assessment = precomputedAssessment ?: ComplexityClassifier.classify(userText)
         val tier = assessment.tier
-        val hasGemini = geminiConfig.apiKey.trim().isNotBlank()
+        val hasGemini = geminiConfig.allApiKeys().isNotEmpty()
         val normalizedBase = normalizeBaseUrl(openAiConfig.baseUrl)
         val isLocal = isLocalBaseUrl(normalizedBase)
         val hasOpenAi = normalizedBase.isNotBlank() &&
-            (openAiConfig.apiKey.trim().isNotBlank() || isLocal) &&
+            (openAiConfig.allApiKeys().isNotEmpty() || isLocal) &&
             (openAiConfig.selectedModel.isNotBlank() ||
                 openAiConfig.availableModels.any { it.isNotBlank() && !looksNonChat(it) } ||
                 registeredModels.any { normalizedBase == normalizeBaseUrl(it.baseUrl) })
@@ -215,10 +229,10 @@ object ModelRouter {
                 }
                 val tierScore = when (tier) {
                     TaskComplexityTier.FAST -> when {
-                        "flash-lite" in lower && "-exp" !in lower && "preview" !in lower -> 38
-                        "flash" in lower && "-exp" !in lower && "preview" !in lower -> 30
-                        "flash" in lower -> 18
-                        "pro" in lower -> 4
+                        "flash-lite" in lower && "-exp" !in lower && "preview" !in lower -> 42
+                        "flash" in lower && "-exp" !in lower && "preview" !in lower -> 34
+                        "flash" in lower -> 20
+                        "pro" in lower -> -30 // Protege cuota de modelos de alta capacidad en tareas rápidas
                         else -> 8
                     }
                     TaskComplexityTier.STANDARD -> when {
@@ -376,10 +390,10 @@ object ModelRouter {
         nowMs: Long = System.currentTimeMillis(),
         tier: TaskComplexityTier? = null,
     ): List<RouteChoice> {
-        val hasGemini = prefs.geminiConfig.apiKey.isNotBlank()
+        val hasGemini = prefs.geminiConfig.allApiKeys().isNotEmpty()
         val normalizedBase = normalizeBaseUrl(prefs.openAiConfig.baseUrl)
         val hasOpenAi = normalizedBase.isNotBlank() &&
-            (prefs.openAiConfig.apiKey.isNotBlank() || isLocalBaseUrl(normalizedBase)) &&
+            (prefs.openAiConfig.allApiKeys().isNotEmpty() || isLocalBaseUrl(normalizedBase)) &&
             (prefs.openAiConfig.selectedModel.isNotBlank() ||
                 prefs.openAiConfig.availableModels.isNotEmpty() ||
                 registeredModels.any { normalizedBase == normalizeBaseUrl(it.baseUrl) })
@@ -456,8 +470,11 @@ object ModelRouter {
             val healthScore = if (rec?.accessRestricted == true) -1 else healthPriority(rec)
             val roleScore = when (role) {
                 SubAgentRole.CODER -> if (modelId == selected) 20 else if ("pro" in lower) 15 else 10
-                SubAgentRole.RESEARCHER, SubAgentRole.GENERAL -> if ("flash" in lower) 25 else if (modelId == selected) 15 else 10
-                SubAgentRole.WRITER -> if (modelId == selected) 20 else 12
+                SubAgentRole.MESSAGING, SubAgentRole.MEDIA, SubAgentRole.SYSTEM ->
+                    if ("flash-lite" in lower) 28 else if ("flash" in lower) 24 else 10
+                SubAgentRole.RESEARCHER, SubAgentRole.SWARM, SubAgentRole.GENERAL ->
+                    if ("flash" in lower) 25 else if (modelId == selected) 15 else 10
+                SubAgentRole.WRITER, SubAgentRole.PRESENTER -> if (modelId == selected) 20 else 12
             }
             val tierBonus = when (tier) {
                 TaskComplexityTier.FAST -> when {
@@ -551,14 +568,15 @@ object ModelRouter {
                     }
                 }
 
-                SubAgentRole.RESEARCHER, SubAgentRole.GENERAL -> {
+                SubAgentRole.RESEARCHER, SubAgentRole.MESSAGING, SubAgentRole.MEDIA,
+                SubAgentRole.SWARM, SubAgentRole.SYSTEM, SubAgentRole.GENERAL -> {
                     if (FAST_TEXT_HINTS.any { it in lower }) {
                         roleScore += 36
                         reasonTag = "Texto ágil ($providerLabel)"
                     }
                 }
 
-                SubAgentRole.WRITER -> {
+                SubAgentRole.WRITER, SubAgentRole.PRESENTER -> {
                     if (reg != null && reg.classified && reg.capabilities.text) {
                         roleScore += 20 + reg.uses.coerceAtMost(10)
                         reasonTag = "Redacción ($providerLabel)"
@@ -631,14 +649,23 @@ object ModelRouter {
      * conserva PC, archivos, SSH, web, tareas y memoria, y excluye herramientas que
      * bloquean la UI o roban el navegador/pantalla mientras MUR habla con la persona.
      */
-    fun filterSubAgentToolsJson(fullToolsJson: JSONArray): JSONArray {
+    fun filterSubAgentToolsJson(fullToolsJson: JSONArray): JSONArray =
+        filterSubAgentToolsJson(fullToolsJson, role = null)
+
+    fun filterSubAgentToolsJson(fullToolsJson: JSONArray, role: SubAgentRole?): JSONArray {
+        val roleAllowed = if (role != null && role != SubAgentRole.GENERAL) {
+            SpecialistRouter.profileForRole(role).allowedToolNames + setOf("agent_send", "agent_report", "agent_mailbox", "tasks_update")
+        } else {
+            SUB_AGENT_ALLOWED_TOOLS
+        }
         val filtered = JSONArray()
         for (i in 0 until fullToolsJson.length()) {
             val item = fullToolsJson.optJSONObject(i) ?: continue
             val fn = item.optJSONObject("function") ?: continue
             val name = fn.optString("name", "").trim()
-            if (name in SUB_AGENT_ALLOWED_TOOLS || name.startsWith("mcp_") ||
-                (name.startsWith("custom_") && name != "custom_tool_create" && name != "custom_tool_delete")
+            if (name in roleAllowed || (role == null && name.startsWith("mcp_")) ||
+                (name.startsWith("custom_") && name != "custom_tool_create" && name != "custom_tool_delete" &&
+                    (role == null || role == SubAgentRole.CODER || role == SubAgentRole.GENERAL))
             ) {
                 filtered.put(item)
             }

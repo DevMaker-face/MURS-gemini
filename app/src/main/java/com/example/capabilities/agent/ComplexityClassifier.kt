@@ -152,6 +152,22 @@ object ComplexityClassifier {
                 checkpoints += "Redacción completa y coherente ajustada al formato y tono solicitado."
                 checkpoints += "Documento entregado sin omisiones ni marcadores incompletos."
             }
+            SubAgentRole.PRESENTER -> {
+                checkpoints += "Presentación HTML offline generada con imágenes realmente incrustadas."
+                checkpoints += "Integridad verificada sin enlaces rotos externos."
+            }
+            SubAgentRole.MESSAGING -> {
+                checkpoints += "Consulta o respuesta verificada en la aplicación correspondiente sin duplicados."
+            }
+            SubAgentRole.MEDIA -> {
+                checkpoints += "Contenido multimedia o página web cargada y verificada en pantalla."
+            }
+            SubAgentRole.SWARM -> {
+                checkpoints += "Comunicación o verificación completada con atribución clara del par/externo y sin filtrar datos privados."
+            }
+            SubAgentRole.SYSTEM -> {
+                checkpoints += "Estado del dispositivo o ajuste verificado sin comprometer permisos ni Sentinel."
+            }
             SubAgentRole.GENERAL -> {
                 if ("archivo" in lower || "descarga" in lower || "guarda" in lower) {
                     checkpoints += "Artefactos generados guardados en almacenamiento local persistente."

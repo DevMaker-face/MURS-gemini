@@ -110,6 +110,37 @@ data class FirestoreSwarmPacketDoc(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class FirestoreCircleDirectoryDoc(
+    val ownerUid: String = "",
+    val peerId: String = "",
+    val murName: String = "",
+    val publicDisplayName: String = "",
+    val headline: String = "",
+    val zoneOrCity: String = "",
+    val skillsSummary: String = "",
+    val sigPublicKey: String = "",
+    val kaPublicKey: String = "",
+    val fingerprint: String = "",
+    val inviteCard: String = "",
+    val discoverable: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class CircleDirectoryMatch(
+    val peerId: String,
+    val ownerUid: String,
+    val murName: String,
+    val publicDisplayName: String,
+    val headline: String,
+    val zoneOrCity: String,
+    val skillsSummary: String,
+    val inviteCard: String,
+    val score: Int,
+)
+
 /**
  * Transporte remoto E2EE sobre Cloud Firestore (base nombrada `R.string.firestore_database_id`)
  * con aislamiento por UID autenticado mediante Google Sign-In.
@@ -559,6 +590,187 @@ class SwarmFirebaseTransport(
         )
         linksBySid[sid] = created
         return created
+    }
+
+    /**
+     * Publica o retira el perfil público laboral (sin PII) en `/circle_directory/{peerId}`.
+     * Respeta opt-in explícito: si `discoverableInCircle == false`, borra la ficha pública.
+     */
+    suspend fun publishToCircleDirectory(
+        profile: com.example.capabilities.networking.UserPublicNetworkingProfile,
+    ): Result<Boolean> {
+        val db = firestoreOrNull() ?: return Result.failure(IllegalStateException("Firebase Firestore no inicializado."))
+        val uid = currentUidOrNull() ?: return Result.failure(IllegalStateException("Inicia sesión con Google primero."))
+        val own = identityProvider()
+        if (!FIRESTORE_SAFE_ID_REGEX.matches(own.peerId)) {
+            return Result.failure(IllegalArgumentException("peerId inválido para Firestore."))
+        }
+        val path = "circle_directory/${own.peerId}"
+        val docRef = db.collection("circle_directory").document(own.peerId)
+        if (!profile.discoverableInCircle || !profile.isConfigured) {
+            return try {
+                val existing = docRef.get(Source.SERVER).awaitTask()
+                if (existing.exists()) {
+                    docRef.delete().awaitTask()
+                }
+                Result.success(false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.DELETE, path)
+                Result.failure(e)
+            }
+        }
+
+        val ensureUser = registerSelfProfileAndDevice(db, uid, own)
+        if (ensureUser.isFailure) {
+            return Result.failure(ensureUser.exceptionOrNull() ?: IllegalStateException("No se pudo registrar usuario."))
+        }
+
+        val strip = com.example.capabilities.networking.ProgressiveProfileBuilder::stripPrivatePii
+        val murName = own.displayName.trim().take(64).ifBlank { "MUR" }
+        val publicName = strip(profile.publicDisplayName.trim()).take(64).ifBlank { murName }
+        val headline = strip(profile.headline.trim()).take(96)
+        val zoneOrCity = strip(profile.zoneOrCity.trim()).take(64)
+        val skillsJoined = (profile.servicesOffered + profile.skills + profile.knowledgeAreas)
+            .map { strip(it.trim()) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(", ")
+            .take(240)
+        val inviteCard = runCatching {
+            SwarmInviteCardCodec.encode(card = own.card, firebaseUid = uid)
+        }.getOrElse { return Result.failure(it) }.take(1024)
+
+        return try {
+            val snap = docRef.get(Source.SERVER).awaitTask()
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "peerId" to own.peerId,
+                        "murName" to murName,
+                        "publicDisplayName" to publicName,
+                        "headline" to headline,
+                        "zoneOrCity" to zoneOrCity,
+                        "skillsSummary" to skillsJoined,
+                        "sigPublicKey" to own.card.sigPublicKey,
+                        "kaPublicKey" to own.card.kaPublicKey,
+                        "fingerprint" to own.card.fingerprint,
+                        "inviteCard" to inviteCard,
+                        "discoverable" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).awaitTask()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "murName" to murName,
+                        "publicDisplayName" to publicName,
+                        "headline" to headline,
+                        "zoneOrCity" to zoneOrCity,
+                        "skillsSummary" to skillsJoined,
+                        "sigPublicKey" to own.card.sigPublicKey,
+                        "kaPublicKey" to own.card.kaPublicKey,
+                        "fingerprint" to own.card.fingerprint,
+                        "inviteCard" to inviteCard,
+                        "discoverable" to true,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).awaitTask()
+            }
+            Result.success(true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /** Elimina la entrada pública de este MUR en `/circle_directory/{peerId}`. */
+    suspend fun removeFromCircleDirectory(): Result<Unit> {
+        val db = firestoreOrNull() ?: return Result.success(Unit)
+        currentUidOrNull() ?: return Result.success(Unit)
+        val own = identityProvider()
+        val path = "circle_directory/${own.peerId}"
+        return try {
+            db.collection("circle_directory").document(own.peerId).delete().awaitTask()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Consulta pares opt-in en `/circle_directory` con `.whereEqualTo("discoverable", true)`
+     * alineado con `firestore.rules` y puntúa coincidencia local sin exponer PII.
+     */
+    suspend fun searchCircleDirectory(
+        query: String,
+        limit: Long = 35L,
+    ): Result<List<CircleDirectoryMatch>> {
+        val db = firestoreOrNull() ?: return Result.failure(IllegalStateException("Firebase Firestore no inicializado."))
+        if (currentUidOrNull() == null) {
+            return Result.failure(IllegalStateException("Inicia sesión con Google para explorar el directorio."))
+        }
+        val own = identityProvider()
+        val terms = com.example.capabilities.networking.UserNetworkingMatcher.extractKeywords(query)
+        val path = "circle_directory"
+        return try {
+            val snap = db.collection("circle_directory")
+                .whereEqualTo("discoverable", true)
+                .limit(limit.coerceIn(1L, 60L))
+                .get(Source.SERVER)
+                .awaitTask()
+            val docs = snap.toObjects(
+                FirestoreCircleDirectoryDoc::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            )
+            val matches = docs.mapNotNull { doc ->
+                if (!doc.discoverable) return@mapNotNull null
+                if (doc.peerId.isBlank() || doc.peerId.equals(own.peerId, ignoreCase = true)) return@mapNotNull null
+                if (isBlocked(doc.peerId, doc.fingerprint)) return@mapNotNull null
+                val card = SwarmPeerCard(
+                    v = SWARM_PROTOCOL_VERSION,
+                    peerId = doc.peerId,
+                    displayName = doc.murName.ifBlank { doc.publicDisplayName },
+                    sigPublicKey = doc.sigPublicKey,
+                    kaPublicKey = doc.kaPublicKey,
+                    fingerprint = doc.fingerprint,
+                )
+                if (runCatching { SwarmHandshake.validateCard(card) }.isFailure) return@mapNotNull null
+
+                val haystack = "${doc.headline} ${doc.skillsSummary} ${doc.zoneOrCity} ${doc.publicDisplayName} ${doc.murName}".lowercase()
+                val score = if (terms.isEmpty()) {
+                    1
+                } else {
+                    terms.count { term -> haystack.contains(term) }
+                }
+                if (terms.isNotEmpty() && score == 0) return@mapNotNull null
+                CircleDirectoryMatch(
+                    peerId = doc.peerId,
+                    ownerUid = doc.ownerUid,
+                    murName = doc.murName.ifBlank { "MUR-${doc.peerId.take(6)}" },
+                    publicDisplayName = doc.publicDisplayName.ifBlank { doc.murName },
+                    headline = doc.headline,
+                    zoneOrCity = doc.zoneOrCity,
+                    skillsSummary = doc.skillsSummary,
+                    inviteCard = doc.inviteCard,
+                    score = score,
+                )
+            }.sortedByDescending { it.score }.take(10)
+            Result.success(matches)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     override fun close() {

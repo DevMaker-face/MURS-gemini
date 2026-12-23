@@ -264,4 +264,199 @@ class CameraFrameCapturer(private val context: Context) {
             decoded.recycle()
         }
     }
+
+    /**
+     * Captura puntual y ultraligera de la cámara frontal en `RGB_565` (<= [maxDimension]px)
+     * para detección local de rostro (`android.media.FaceDetector`) sin vista previa,
+     * sin disco y cerrando el hardware inmediatamente en `finally`.
+     */
+    suspend fun captureCompactFrontBitmap(
+        maxDimension: Int = 240,
+        timeoutMs: Long = 2_800L,
+    ): Result<Bitmap> = withContext(Dispatchers.IO) {
+        if (!hasCameraPermission()) {
+            return@withContext Result.failure(IllegalStateException("Falta permiso de cámara."))
+        }
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return@withContext Result.failure(IllegalStateException("Servicio de cámara no disponible."))
+        val frontId = findCameraIdForFacing(manager, CameraCharacteristics.LENS_FACING_FRONT)
+            ?: return@withContext Result.failure(IllegalStateException("No hay cámara frontal disponible."))
+
+        captureCompactBitmapById(manager, frontId, maxDimension, timeoutMs)
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private suspend fun captureCompactBitmapById(
+        manager: CameraManager,
+        cameraId: String,
+        maxDimension: Int,
+        timeoutMs: Long,
+    ): Result<Bitmap> {
+        val thread = HandlerThread("mur_gaze_cam").apply { start() }
+        val handler = Handler(thread.looper)
+        var cameraDevice: CameraDevice? = null
+        var captureSession: CameraCaptureSession? = null
+        var imageReader: ImageReader? = null
+
+        return try {
+            val characteristics = manager.getCameraCharacteristics(cameraId)
+            val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+            val streamMap = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val targetSize = pickSmallestJpegSize(streamMap?.getOutputSizes(ImageFormat.JPEG), maxDimension)
+
+            val reader = ImageReader.newInstance(targetSize.width, targetSize.height, ImageFormat.JPEG, 2)
+            imageReader = reader
+
+            val jpegDeferred = CompletableDeferred<ByteArray>()
+            reader.setOnImageAvailableListener({ r ->
+                val img = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
+                try {
+                    val buf = img.planes.firstOrNull()?.buffer
+                    if (buf != null && !jpegDeferred.isCompleted) {
+                        val raw = ByteArray(buf.remaining())
+                        buf.get(raw)
+                        jpegDeferred.complete(raw)
+                    }
+                } finally {
+                    img.close()
+                }
+            }, handler)
+
+            val openedDevice = withTimeoutOrNull(timeoutMs) {
+                val devDeferred = CompletableDeferred<CameraDevice>()
+                manager.openCamera(
+                    cameraId,
+                    object : CameraDevice.StateCallback() {
+                        override fun onOpened(camera: CameraDevice) {
+                            if (!devDeferred.complete(camera)) camera.close()
+                        }
+
+                        override fun onDisconnected(camera: CameraDevice) {
+                            camera.close()
+                            devDeferred.completeExceptionally(IllegalStateException("Cámara desconectada."))
+                        }
+
+                        override fun onError(camera: CameraDevice, error: Int) {
+                            camera.close()
+                            devDeferred.completeExceptionally(IllegalStateException("Error de cámara ($error)."))
+                        }
+                    },
+                    handler,
+                )
+                devDeferred.await()
+            } ?: return Result.failure(IllegalStateException("Tiempo agotado al abrir la cámara frontal."))
+
+            cameraDevice = openedDevice
+
+            val session = withTimeoutOrNull(timeoutMs) {
+                val sesDeferred = CompletableDeferred<CameraCaptureSession>()
+                openedDevice.createCaptureSession(
+                    listOf(reader.surface),
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            if (!sesDeferred.complete(session)) session.close()
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            session.close()
+                            sesDeferred.completeExceptionally(IllegalStateException("No se pudo configurar la sesión de cámara."))
+                        }
+                    },
+                    handler,
+                )
+                sesDeferred.await()
+            } ?: return Result.failure(IllegalStateException("Tiempo agotado al configurar la cámara."))
+
+            captureSession = session
+
+            val captureBuilder = openedDevice.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(reader.surface)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.JPEG_QUALITY, 55.toByte())
+            }
+            session.capture(captureBuilder.build(), null, handler)
+
+            val rawBytes = withTimeoutOrNull(timeoutMs) { jpegDeferred.await() }
+                ?: return Result.failure(IllegalStateException("No llegó imagen frontal a tiempo."))
+
+            val bitmap = decodeRgb565Upright(rawBytes, sensorOrientation, maxDimension)
+                ?: return Result.failure(IllegalStateException("No se pudo decodificar el fotograma frontal."))
+
+            Result.success(bitmap)
+        } catch (e: SecurityException) {
+            Result.failure(IllegalStateException("Sin permiso de cámara.", e))
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            runCatching { captureSession?.close() }
+            runCatching { cameraDevice?.close() }
+            runCatching { imageReader?.close() }
+            runCatching { thread.quitSafely() }
+        }
+    }
+
+    private fun pickSmallestJpegSize(sizes: Array<Size>?, minTarget: Int): Size {
+        if (sizes.isNullOrEmpty()) return Size(320, 240)
+        val eligible = sizes.filter { minOf(it.width, it.height) >= minTarget }
+        val pool = eligible.ifEmpty { sizes.toList() }
+        return pool.minByOrNull { it.width.toLong() * it.height.toLong() } ?: Size(320, 240)
+    }
+
+    private fun decodeRgb565Upright(
+        rawBytes: ByteArray,
+        sensorOrientation: Int,
+        maxDimension: Int,
+    ): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val srcMax = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sampleSize = 1
+        while (srcMax / (sampleSize * 2) >= maxDimension) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+        var rotated = decoded
+        try {
+            val longest = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+            val scale = if (longest > maxDimension) maxDimension.toFloat() / longest.toFloat() else 1f
+            val rotation = (sensorOrientation % 360).let { if (it < 0) it + 360 else it }
+            if (rotation != 0 || scale < 0.99f || decoded.config != Bitmap.Config.RGB_565) {
+                val matrix = Matrix().apply {
+                    if (rotation != 0) postRotate(rotation.toFloat())
+                    if (scale < 0.99f) postScale(scale, scale)
+                }
+                val tmp = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                rotated = if (tmp.config == Bitmap.Config.RGB_565) {
+                    tmp
+                } else {
+                    val converted = tmp.copy(Bitmap.Config.RGB_565, false)
+                    tmp.recycle()
+                    converted ?: return null
+                }
+            }
+            // android.media.FaceDetector requiere ancho par en algunos dispositivos.
+            if (rotated.width % 2 != 0 && rotated.width > 2) {
+                val evenBitmap = Bitmap.createBitmap(rotated, 0, 0, rotated.width - 1, rotated.height)
+                if (rotated !== decoded) rotated.recycle()
+                decoded.recycle()
+                return evenBitmap
+            }
+            return if (rotated !== decoded) {
+                decoded.recycle()
+                rotated
+            } else {
+                decoded
+            }
+        } catch (_: Exception) {
+            if (rotated !== decoded) rotated.recycle()
+            decoded.recycle()
+            return null
+        }
+    }
 }

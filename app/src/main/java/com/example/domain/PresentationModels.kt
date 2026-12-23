@@ -1,5 +1,7 @@
 package com.example.domain
 
+import kotlinx.serialization.Serializable
+
 enum class PresentationSourceKind(val id: String, val badgeLabel: String) {
     AUTO("auto", "En vivo"),
     BROWSER("browser", "Web / Video"),
@@ -21,6 +23,43 @@ enum class PresentationSourceKind(val id: String, val badgeLabel: String) {
     }
 }
 
+@Serializable
+enum class SlideLayout(val id: String) {
+    COVER("cover"),
+    SPLIT_RIGHT_IMAGE("split_right_image"),
+    SPLIT_LEFT_IMAGE("split_left_image"),
+    HERO_IMAGE("hero_image"),
+    DATA_VISUAL("data_visual"),
+    CLOSING("closing"),
+}
+
+@Serializable
+data class EmbeddedSlideImage(
+    val id: String,
+    val alt: String,
+    val localPath: String,
+    val mimeType: String = "image/jpeg",
+    val origin: String = "generated", // downloaded | wikimedia | local | generated
+    val sourceUrl: String = "",
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val byteSize: Long = 0L,
+)
+
+@Serializable
+data class SlideItem(
+    val index: Int,
+    val title: String,
+    val subtitle: String = "",
+    val bodyMarkdown: String = "",
+    val bullets: List<String> = emptyList(),
+    val layout: SlideLayout = SlideLayout.SPLIT_RIGHT_IMAGE,
+    val imagePrompt: String = "",
+    val embeddedImages: List<EmbeddedSlideImage> = emptyList(),
+    val chartLabels: List<String> = emptyList(),
+    val chartValues: List<Float> = emptyList(),
+)
+
 data class PresentationRequest(
     val active: Boolean,
     val title: String? = null,
@@ -37,14 +76,21 @@ data class PresentationContent(
     val filePath: String = "",
     val kind: PresentationSourceKind = PresentationSourceKind.AUTO,
     val slides: List<String> = emptyList(),
+    val structuredSlides: List<SlideItem> = emptyList(),
     val currentSlideIndex: Int = 0,
     val sourceLabel: String = "",
+    val exportedHtmlPath: String = "",
+    val embeddedImageCount: Int = 0,
+    val verifiedOffline: Boolean = false,
+    val verificationNote: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
 )
 
 object PresentationContentParser {
     private val SLIDE_SEPARATOR_REGEX = Regex("(?m)^\\s*-{3,}\\s*$")
+    private val MARKDOWN_IMAGE_REGEX = Regex("!\\[([^\\]]*)\\]\\(([^)\\s]+)\\)")
+    private val IMAGE_DIRECTIVE_REGEX = Regex("(?i)\\[(?:imagen|image|img|foto|visual)\\s*:\\s*([^\\]]+)\\]")
     private val CODE_HINT_REGEX = Regex(
         "\\b(fun |class |def |import |const |let |var |function |SELECT |public |private |#include|package )\\b",
     )
@@ -57,6 +103,26 @@ object PresentationContentParser {
             .filter { it.isNotEmpty() }
         return if (parts.size >= 2) parts else listOf(clean)
     }
+
+    /** Extrae pares (alt, url/path) de imágenes Markdown `![alt](url)`. */
+    fun extractImageRefs(markdown: String): List<Pair<String, String>> =
+        MARKDOWN_IMAGE_REGEX.findAll(markdown).map { m ->
+            m.groupValues[1].trim() to m.groupValues[2].trim()
+        }.toList()
+
+    /** Extrae directivas `[IMAGEN: descripción o consulta]` de una diapositiva. */
+    fun extractImageDirectives(markdown: String): List<String> =
+        IMAGE_DIRECTIVE_REGEX.findAll(markdown).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.toList()
+
+    /** Quita sintaxis de imagen y directivas para mostrar solo el texto limpio de la diapositiva. */
+    fun stripImageDirectives(markdown: String): String =
+        markdown
+            .replace(MARKDOWN_IMAGE_REGEX, "")
+            .replace(IMAGE_DIRECTIVE_REGEX, "")
+            .lines()
+            .joinToString("\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
 
     fun inferKind(
         requested: PresentationSourceKind,

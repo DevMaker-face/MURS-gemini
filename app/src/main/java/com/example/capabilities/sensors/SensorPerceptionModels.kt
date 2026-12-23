@@ -69,6 +69,7 @@ data class StudioEnvironmentSnapshot(
     val heartRateBpm: Int? = null,
     val heartRateUpdatedAtMs: Long = 0L,
     val motionLevelMs2: Float = 0f,
+    val lastMotionAtMs: Long = 0L,
     val lastShakeAtMs: Long = 0L,
     val lastShakeIntensity: ShakeIntensity? = null,
     val lastReactionLine: String = "",

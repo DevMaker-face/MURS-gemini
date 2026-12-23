@@ -63,6 +63,8 @@ data class MurCapabilitiesConfig(
     val cameraUserExplicitlyDisabled: Boolean = false,
     /** Intervalo en minutos entre capturas visuales periódicas (5, 15, 30, 60). */
     val cameraIntervalMinutes: Int = 15,
+    /** Cadencia en segundos del seguimiento de mirada inteligente (configurable entre 15s y 45s). */
+    val cameraGazeIntervalSec: Int = 20,
     /** Preferencia de cámara: AUTO | FRONT | BACK. */
     val cameraLensPreference: String = "AUTO",
     /** Enjambre MUR-MUR en red local (opt-in; Fase 1). */

@@ -61,6 +61,7 @@ class CameraAwarenessManager(
     }
     private val storageFile = File(storageDir.apply { mkdirs() }, "visual_awareness.json")
     private val mutex = Mutex()
+    private val faceGazeTracker = FaceGazeTracker(capturer)
 
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<VisualAwarenessState> = _state.asStateFlow()
@@ -72,6 +73,7 @@ class CameraAwarenessManager(
                 hasPermission = hasPerm,
                 enabled = cfg.cameraAwarenessEnabled && hasPerm,
                 intervalMinutes = CameraAttentionPolicy.normalizeIntervalMinutes(cfg.cameraIntervalMinutes),
+                gazeIntervalSeconds = CameraAttentionPolicy.normalizeGazeIntervalSeconds(cfg.cameraGazeIntervalSec),
                 lensPreference = CameraLensPreference.fromId(cfg.cameraLensPreference),
             )
         }
@@ -83,6 +85,26 @@ class CameraAwarenessManager(
         if (st.lastCheckAtMs <= 0L) return true
         val intervalMs = st.intervalMinutes.coerceAtLeast(5) * 60_000L
         return (nowMs - st.lastCheckAtMs) >= intervalMs
+    }
+
+    /**
+     * Lectura rápida y puntual de la posición del rostro en cámara frontal para orientar
+     * ojos y cabeza del avatar. Usa `mutex.tryLock()` para no competir jamás con una captura
+     * visual periódica o manual en curso.
+     */
+    suspend fun sampleFrontFaceGaze(): FaceGazeSample {
+        val st = _state.value
+        if (!st.enabled || !st.hasPermission || st.isChecking) {
+            return FaceGazeSample.Skipped("Cámara desactivada o ocupada")
+        }
+        if (!mutex.tryLock()) {
+            return FaceGazeSample.Skipped("Cámara en uso por análisis visual")
+        }
+        return try {
+            faceGazeTracker.sampleFaceGaze()
+        } finally {
+            mutex.unlock()
+        }
     }
 
     suspend fun captureAndAnalyze(

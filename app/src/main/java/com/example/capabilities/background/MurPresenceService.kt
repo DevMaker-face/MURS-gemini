@@ -12,10 +12,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -58,8 +56,6 @@ class MurPresenceService : Service() {
     private var tickJob: Job? = null
     private var swarmKeepAliveJob: Job? = null
     private var lastShakeNotifAtMs = 0L
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkReconnectJob: Job? = null
     @Volatile
@@ -112,9 +108,9 @@ class MurPresenceService : Service() {
 
         _running.value = true
         if (swarmFlag) {
-            acquireSwarmLocks()
+            registerNetworkCallbackIfNeeded()
         } else {
-            releaseSwarmLocks()
+            unregisterNetworkCallback()
         }
         scope.launch {
             val cfg = runCatching { configStore.current() }.getOrNull()
@@ -126,7 +122,7 @@ class MurPresenceService : Service() {
             }
             if (cfg?.swarmEnabled == true) {
                 swarmKeepAliveRequested = true
-                acquireSwarmLocks()
+                registerNetworkCallbackIfNeeded()
                 val liveHub = SwarmHub.get(this@MurPresenceService)
                 runCatching { liveHub.applyConfig(cfg) }
                 runCatching { liveHub.ensureAlive() }
@@ -135,11 +131,11 @@ class MurPresenceService : Service() {
                 }
             } else if (swarmFlag) {
                 swarmKeepAliveRequested = true
-                acquireSwarmLocks()
+                registerNetworkCallbackIfNeeded()
                 SwarmHub.activeInstance?.ensureAlive()
             } else {
                 swarmKeepAliveRequested = false
-                releaseSwarmLocks()
+                unregisterNetworkCallback()
             }
             updateOngoingNotification()
         }
@@ -164,7 +160,7 @@ class MurPresenceService : Service() {
         tickJob?.cancel()
         swarmKeepAliveJob?.cancel()
         networkReconnectJob?.cancel()
-        releaseSwarmLocks()
+        unregisterNetworkCallback()
         scope.cancel()
         if (sensorHub.snapshot.value.isBackground) {
             sensorHub.setPowerMode(SensorPowerMode.OFF)
@@ -275,11 +271,7 @@ class MurPresenceService : Service() {
                             activeHub
                         }
                         hub?.setLowPowerMode(policy.swarmBtScanLowPower)
-                        if (policy.holdSwarmLocks) {
-                            acquireSwarmLocks()
-                        } else {
-                            releaseSwarmLocks()
-                        }
+                        registerNetworkCallbackIfNeeded()
                         runCatching {
                             if (hub != null && !hub.isSwarmDesiredOrRunning && cfg?.swarmEnabled == true) {
                                 hub.start()
@@ -288,45 +280,12 @@ class MurPresenceService : Service() {
                             }
                         }
                     } else {
-                        releaseSwarmLocks()
+                        unregisterNetworkCallback()
                     }
                     updateOngoingNotification()
                 }
             }
         }
-    }
-
-    private fun acquireSwarmLocks() {
-        runCatching {
-            val existing = wakeLock
-            if (existing == null) {
-                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mur:swarm_presence")?.apply {
-                    setReferenceCounted(false)
-                }
-            }
-            wakeLock?.let { lock ->
-                lock.acquire(WAKELOCK_TIMEOUT_MS)
-            }
-        }
-        runCatching {
-            if (wifiLock == null) {
-                val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wifi?.createWifiLock(mode, "mur:swarm_wifi")?.apply {
-                    setReferenceCounted(false)
-                }
-            }
-            wifiLock?.let { lock ->
-                if (!lock.isHeld) lock.acquire()
-            }
-        }
-        registerNetworkCallbackIfNeeded()
     }
 
     private fun registerNetworkCallbackIfNeeded() {
@@ -376,18 +335,6 @@ class MurPresenceService : Service() {
         }
     }
 
-    private fun releaseSwarmLocks() {
-        unregisterNetworkCallback()
-        runCatching {
-            wakeLock?.let { lock -> if (lock.isHeld) lock.release() }
-        }
-        wakeLock = null
-        runCatching {
-            wifiLock?.let { lock -> if (lock.isHeld) lock.release() }
-        }
-        wifiLock = null
-    }
-
     private fun buildNotificationStatus(hub: SwarmHub?): String {
         val swarmLine = if (swarmKeepAliveRequested || hub?.isSwarmDesiredOrRunning == true) {
             hub?.compactNotificationStatus() ?: "Enjambre activo en segundo plano"
@@ -401,7 +348,7 @@ class MurPresenceService : Service() {
     private fun stopPresence() {
         _running.value = false
         swarmKeepAliveRequested = false
-        releaseSwarmLocks()
+        unregisterNetworkCallback()
         if (sensorHub.snapshot.value.isBackground) {
             sensorHub.setPowerMode(SensorPowerMode.OFF)
         }
@@ -511,7 +458,6 @@ class MurPresenceService : Service() {
         private const val MAINTENANCE_INTERVAL_MS = 15L * 60L * 1000L
         private const val SWARM_KEEPALIVE_INTERVAL_MS = 45L * 1000L
         private const val NETWORK_RECONNECT_DEBOUNCE_MS = 2_000L
-        private const val WAKELOCK_TIMEOUT_MS = 10L * 60L * 1000L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()

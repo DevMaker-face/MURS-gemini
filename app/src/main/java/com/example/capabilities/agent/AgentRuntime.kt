@@ -113,6 +113,26 @@ interface CognitiveBackend {
 }
 
 /**
+ * Extensión opcional de [CognitiveBackend] que recibe el [TurnRoutingPlan] ya calculado
+ * una sola vez en [DefaultAgentRuntime] sin afectar implementaciones ni delegaciones (`by`)
+ * de [CognitiveBackend].
+ */
+interface PlanAwareCognitiveBackend : CognitiveBackend {
+    suspend fun askRoutedModelWithPlan(
+        route: ModelRouter.RouteChoice,
+        routingPlan: TurnRoutingPlan,
+        geminiConfig: GeminiApiConfig,
+        openAiConfig: OpenAiApiConfig,
+        userText: String,
+        history: List<ChatMessage>,
+        moodState: MoodState,
+        bodyState: BodyAwarenessSnapshot,
+        onNarration: (String) -> Unit = {},
+        onToolExecuted: (String) -> Unit = {},
+    ): BrainTurnResult
+}
+
+/**
  * Runtime conversacional con enrutador multi-proveedor y bucle causal de verificación (Reflexion):
  * - Evalúa complejidad ([ComplexityClassifier]: T0/T1/T2) y enruta entre pares Gemini + OpenAI/NVIDIA.
  * - Exige causalidad ("sin efecto no hay causa"): tras cada turno verifica con
@@ -124,6 +144,14 @@ class DefaultAgentRuntime(
     private val brain: CognitiveBackend,
     private val healthManager: ModelClusterHealthManager? = null,
     private val registeredModelsProvider: suspend () -> List<RegisteredModel> = { emptyList() },
+    private val localFallbackProvider: (suspend (
+        userText: String,
+        history: List<ChatMessage>,
+        moodState: MoodState,
+        bodyState: BodyAwarenessSnapshot,
+        reason: String,
+        onNarration: (String) -> Unit,
+    ) -> BrainTurnResult?)? = null,
 ) : AgentRuntime {
 
     override suspend fun runTurn(
@@ -132,6 +160,20 @@ class DefaultAgentRuntime(
         onToolExecuted: (String) -> Unit,
     ): BrainTurnResult {
         if (request.mode == BrainMode.LOCAL) {
+            val local = runCatching {
+                localFallbackProvider?.invoke(
+                    request.userText,
+                    request.history,
+                    request.moodState,
+                    request.bodyState,
+                    "modo local activo",
+                    onNarration,
+                )
+            }.getOrNull()
+            if (local != null) {
+                local.toolsUsed.forEach(onToolExecuted)
+                return local
+            }
             return brain.stubDirector(request.userText)
         }
 
@@ -139,9 +181,23 @@ class DefaultAgentRuntime(
         val forceInitialTools = request.forceTools || isAgentEval ||
             ActionGroundingVerifier.looksLikeActionRequest(request.userText)
 
+        // Enrutamiento determinista de UNA SOLA PASADA por turno (< 1 ms, 0 tokens).
+        val routingPlan = SpecialistRouter.routeOnce(
+            userText = request.userText,
+            origin = request.origin,
+            hasPendingNotificationOffer = request.bodyState.pendingNotificationOfferSummary.isNotBlank(),
+            forceAllTools = request.forceTools,
+        )
+        // Caché por turno de registro de modelos y salud para no releer en Reflexion.
+        val cachedRegistered = runCatching { registeredModelsProvider() }.getOrDefault(emptyList())
+        val cachedHealth = healthManager?.snapshotMap().orEmpty()
+
         val firstResult = executeRoutedAttempt(
             request = request,
             turnPrompt = request.userText,
+            routingPlan = routingPlan,
+            registeredModels = cachedRegistered,
+            healthMap = cachedHealth,
             forceTools = forceInitialTools,
             onNarration = onNarration,
             onToolExecuted = onToolExecuted,
@@ -164,9 +220,25 @@ class DefaultAgentRuntime(
         Log.i(AGENT_RUNTIME_TAG, "ActionGroundingVerifier triggered Reflexion: ${needsReflexion.reason}")
         onNarration("Verificando efectos reales…")
 
+        val reflexionPlan = routingPlan.copy(
+            assessment = routingPlan.assessment.copy(
+                tier = if (routingPlan.assessment.tier == TaskComplexityTier.FAST) {
+                    TaskComplexityTier.STANDARD
+                } else {
+                    routingPlan.assessment.tier
+                },
+            ),
+            requireTools = true,
+            isCasualFastChat = false,
+            dynamicCharBudget = maxOf(routingPlan.dynamicCharBudget, 5_600),
+        )
+
         val reflexionResult = executeRoutedAttempt(
             request = request,
             turnPrompt = needsReflexion.critiquePrompt,
+            routingPlan = reflexionPlan,
+            registeredModels = cachedRegistered,
+            healthMap = healthManager?.snapshotMap().orEmpty(),
             forceTools = true,
             onNarration = onNarration,
             onToolExecuted = onToolExecuted,
@@ -209,31 +281,44 @@ class DefaultAgentRuntime(
     private suspend fun executeRoutedAttempt(
         request: AgentTurnRequest,
         turnPrompt: String,
+        routingPlan: TurnRoutingPlan,
+        registeredModels: List<RegisteredModel>,
+        healthMap: Map<String, com.example.capabilities.models.ModelHealthRecord>,
         forceTools: Boolean,
         onNarration: (String) -> Unit,
         onToolExecuted: (String) -> Unit,
     ): BrainTurnResult {
-        val assessment = ComplexityClassifier.classify(turnPrompt)
-        val effectiveTier = if (request.origin == TurnOrigin.AGENT && assessment.tier == TaskComplexityTier.FAST) {
-            TaskComplexityTier.STANDARD
-        } else {
-            assessment.tier
-        }
-        val requireTools = forceTools || effectiveTier != TaskComplexityTier.FAST
+        val effectiveTier = routingPlan.assessment.tier
+        val requireTools = forceTools || routingPlan.requireTools
 
         val routes = ModelRouter.routeTurnCandidates(
             userText = turnPrompt,
             preferredMode = request.mode,
             geminiConfig = request.geminiConfig,
             openAiConfig = request.openAiConfig,
-            registeredModels = runCatching { registeredModelsProvider() }.getOrDefault(emptyList()),
-            healthMap = healthManager?.snapshotMap().orEmpty(),
+            registeredModels = registeredModels,
+            healthMap = healthMap,
             requireTools = requireTools,
+            precomputedAssessment = routingPlan.assessment,
         )
 
         if (routes.isEmpty()) {
+            val local = runCatching {
+                localFallbackProvider?.invoke(
+                    turnPrompt,
+                    request.history,
+                    request.moodState,
+                    request.bodyState,
+                    "sin modelos en línea configurados",
+                    onNarration,
+                )
+            }.getOrNull()
+            if (local != null) {
+                local.toolsUsed.forEach(onToolExecuted)
+                return local
+            }
             throw IllegalStateException(
-                "Configura al menos una API Key de Gemini o un proveedor OpenAI/NVIDIA con modelo disponible en Ajustes.",
+                "Configura al menos una API Key de Gemini, un proveedor OpenAI/NVIDIA o descarga un modelo local LiteRT-LM en Ajustes.",
             )
         }
 
@@ -250,27 +335,42 @@ class DefaultAgentRuntime(
             if (index > 0) {
                 val isSameSingleRoute = routes.size == 1
                 if (isSameSingleRoute) {
-                    delay(450L)
+                    delay(350L)
                 }
                 val shortName = route.modelId.substringAfterLast('/')
                 onNarration("Reenrutando (${effectiveTier.labelEs}) → ${route.providerLabel} ($shortName)…")
             }
 
             try {
-                val res = brain.askRoutedModel(
-                    route = route,
-                    tier = effectiveTier,
-                    geminiConfig = request.geminiConfig,
-                    openAiConfig = request.openAiConfig,
-                    userText = turnPrompt,
-                    history = request.history,
-                    moodState = request.moodState,
-                    bodyState = request.bodyState.copy(forceTools = forceTools),
-                    onNarration = onNarration,
-                    onToolExecuted = onToolExecuted,
-                )
+                val res = if (brain is PlanAwareCognitiveBackend) {
+                    brain.askRoutedModelWithPlan(
+                        route = route,
+                        routingPlan = routingPlan,
+                        geminiConfig = request.geminiConfig,
+                        openAiConfig = request.openAiConfig,
+                        userText = turnPrompt,
+                        history = request.history,
+                        moodState = request.moodState,
+                        bodyState = request.bodyState.copy(forceTools = forceTools),
+                        onNarration = onNarration,
+                        onToolExecuted = onToolExecuted,
+                    )
+                } else {
+                    brain.askRoutedModel(
+                        route = route,
+                        tier = effectiveTier,
+                        geminiConfig = request.geminiConfig,
+                        openAiConfig = request.openAiConfig,
+                        userText = turnPrompt,
+                        history = request.history,
+                        moodState = request.moodState,
+                        bodyState = request.bodyState.copy(forceTools = forceTools),
+                        onNarration = onNarration,
+                        onToolExecuted = onToolExecuted,
+                    )
+                }
                 return res.copy(
-                    modelUsed = "${route.providerLabel} · ${res.modelUsed} · ${effectiveTier.labelEs}",
+                    modelUsed = "${route.providerLabel} · ${res.modelUsed} · ${routingPlan.primaryDomain.labelEs} · ${effectiveTier.labelEs}",
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -288,10 +388,30 @@ class DefaultAgentRuntime(
                 if (isKeyInvalid && routes.none { it.mode != route.mode }) {
                     throw e
                 }
+                // En ruta única, no desperdiciar tiempo reintentando errores permanentes o de cuota agotada.
+                if (routes.size == 1 && index == 0) {
+                    val isPermanentOrQuota = listOf("400", "403", "404", "429", "quota", "resource_exhausted", "rate limit")
+                        .any { it in msgLower }
+                    if (isPermanentOrQuota) break
+                }
             }
         }
 
         val detail = errorsSummary.takeLast(3).joinToString(" | ")
+        val localFallback = runCatching {
+            localFallbackProvider?.invoke(
+                turnPrompt,
+                request.history,
+                request.moodState,
+                request.bodyState,
+                detail.ifBlank { "cuota agotada o sin red" },
+                onNarration,
+            )
+        }.getOrNull()
+        if (localFallback != null) {
+            localFallback.toolsUsed.forEach(onToolExecuted)
+            return localFallback
+        }
         throw IllegalStateException(
             "Ningún modelo del enrutador pudo completar el turno (${effectiveTier.labelEs}): $detail",
             lastError,

@@ -85,7 +85,7 @@ class UserNetworkingStore(context: Context) {
             boardReplies = state.boardReplies.take(80),
         )
         runCatching {
-            publicFile.writeText(json.encodeToString(snap))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(publicFile, json.encodeToString(snap))
         }
         saveUserContacts(state.userContacts)
         savePrivateContact(state.localPrivateContact)
@@ -102,7 +102,10 @@ class UserNetworkingStore(context: Context) {
     @Synchronized
     fun saveUserContacts(contacts: List<AuthorizedUserContact>) {
         runCatching {
-            userContactsFile.writeText(json.encodeToString(contacts.take(200)))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(
+                userContactsFile,
+                json.encodeToString(contacts.take(200)),
+            )
         }
     }
 
@@ -117,7 +120,10 @@ class UserNetworkingStore(context: Context) {
     @Synchronized
     fun savePrivateContact(contact: UserPrivateContactInfo) {
         runCatching {
-            privateContactFile.writeText(json.encodeToString(contact))
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(
+                privateContactFile,
+                json.encodeToString(contact),
+            )
         }
     }
 }

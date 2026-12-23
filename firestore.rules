@@ -77,6 +77,35 @@ service cloud.firestore {
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    function isValidCircleDirectoryEntry(data, peerId) {
+      return data.keys().hasAll([
+               'ownerUid', 'peerId', 'murName', 'publicDisplayName',
+               'headline', 'zoneOrCity', 'skillsSummary',
+               'sigPublicKey', 'kaPublicKey', 'fingerprint', 'inviteCard',
+               'discoverable', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerUid', 'peerId', 'murName', 'publicDisplayName',
+               'headline', 'zoneOrCity', 'skillsSummary',
+               'sigPublicKey', 'kaPublicKey', 'fingerprint', 'inviteCard',
+               'discoverable', 'createdAt', 'updatedAt'
+             ]) &&
+             data.ownerUid is string && data.ownerUid == request.auth.uid && isValidId(data.ownerUid) &&
+             data.peerId is string && data.peerId == peerId && isValidId(data.peerId) &&
+             data.murName is string && data.murName.size() >= 1 && data.murName.size() <= 64 &&
+             data.publicDisplayName is string && data.publicDisplayName.size() >= 1 && data.publicDisplayName.size() <= 64 &&
+             data.headline is string && data.headline.size() <= 96 &&
+             data.zoneOrCity is string && data.zoneOrCity.size() <= 64 &&
+             data.skillsSummary is string && data.skillsSummary.size() <= 240 &&
+             data.sigPublicKey is string && data.sigPublicKey.size() >= 16 && data.sigPublicKey.size() <= 512 &&
+             data.kaPublicKey is string && data.kaPublicKey.size() >= 16 && data.kaPublicKey.size() <= 512 &&
+             data.fingerprint is string && data.fingerprint.size() >= 8 && data.fingerprint.size() <= 128 &&
+             data.inviteCard is string && data.inviteCard.size() >= 16 && data.inviteCard.size() <= 1024 &&
+             data.discoverable is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // 4. Collection Rules
     match /users/{userId} {
       allow get, delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -131,6 +160,37 @@ service cloud.firestore {
 
         allow update: if false;
       }
+    }
+
+    match /circle_directory/{peerId} {
+      allow get: if isSignedIn() &&
+                    isValidId(peerId) &&
+                    (existing().discoverable == true || existing().ownerUid == request.auth.uid);
+
+      allow list: if isSignedIn() &&
+                     (resource.data.discoverable == true || resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(peerId) &&
+                       isValidCircleDirectoryEntry(incoming(), peerId) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isSignedIn() &&
+                       isValidId(peerId) &&
+                       request.auth.uid == existing().ownerUid &&
+                       isValidCircleDirectoryEntry(incoming(), peerId) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().peerId == existing().peerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'murName', 'publicDisplayName', 'headline', 'zoneOrCity',
+                         'skillsSummary', 'sigPublicKey', 'kaPublicKey',
+                         'fingerprint', 'inviteCard', 'discoverable', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(peerId) &&
+                       request.auth.uid == existing().ownerUid;
     }
   }
 }

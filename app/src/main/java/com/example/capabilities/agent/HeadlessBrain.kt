@@ -37,7 +37,19 @@ object HeadlessBrain {
         val tools: MurTools,
         val brain: MurBrainRepository,
         val runtime: AgentRuntime,
+        val guard: MurGuard,
     ) {
+        /** Punto único de ejecución segura en segundo plano respetando Sentinel ([MurGuard]). */
+        suspend fun guardedExecute(
+            name: String,
+            args: Map<String, kotlinx.serialization.json.JsonElement>,
+        ): String {
+            if (!guard.authorize(name, args)) {
+                return guard.denialMessage
+            }
+            return tools.execute(name, args)
+        }
+
         /** Ejecuta la instrucción de una rutina con el cerebro guardado del usuario. */
         suspend fun runRoutine(routine: Routine): String {
             val prefs = runCatching { store.userPrefsFlow.first() }.getOrNull()
@@ -88,6 +100,6 @@ object HeadlessBrain {
         val mcp = McpManager(configStore)
         val tools = MurTools(context, store, MurBrowserController(context), { null }, mcp, headless = true)
         val brain = MurBrainRepository(store, tools, guard = guard)
-        return Runtime(context, store, tools, brain, DefaultAgentRuntime(brain))
+        return Runtime(context, store, tools, brain, DefaultAgentRuntime(brain), guard)
     }
 }

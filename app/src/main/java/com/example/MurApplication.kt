@@ -16,6 +16,8 @@ class MurApplication : Application(), ComponentCallbacks2 {
 
     override fun onCreate() {
         super.onCreate()
+        System.setProperty("java.net.preferIPv4Stack", "true")
+        System.setProperty("java.net.preferIPv4Addresses", "true")
         appScope.launch {
             val cfg = runCatching { MurConfigStore(this@MurApplication).current() }.getOrNull()
             if (cfg?.backgroundPresenceEnabled == true) {

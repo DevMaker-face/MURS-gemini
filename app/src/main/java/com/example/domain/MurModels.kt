@@ -80,7 +80,12 @@ data class GeminiApiConfig(
     val apiKey: String = "",
     val selectedModel: String = DEFAULT_GEMINI_MODEL,
     val availableModels: List<String> = emptyList(),
+    val extraApiKeys: List<String> = emptyList(),
 ) {
+    /** Lista deduplicada de credenciales válidas (soporta también claves separadas por coma/salto en `apiKey`). */
+    fun allApiKeys(): List<String> =
+        com.example.capabilities.models.ApiKeyPoolManager.parseKeys(apiKey, extraApiKeys)
+
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         const val FALLBACK_GEMINI_MODEL = "gemini-2.5-flash-lite"
@@ -99,7 +104,12 @@ data class OpenAiApiConfig(
     val apiKey: String = "",
     val selectedModel: String = "",
     val availableModels: List<String> = emptyList(),
+    val extraApiKeys: List<String> = emptyList(),
 ) {
+    /** Lista deduplicada de credenciales válidas (soporta también claves separadas por coma/salto en `apiKey`). */
+    fun allApiKeys(): List<String> =
+        com.example.capabilities.models.ApiKeyPoolManager.parseKeys(apiKey, extraApiKeys)
+
     companion object {
         const val DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
         const val DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
@@ -194,6 +204,9 @@ data class MurTask(
     val createdAt: String = "",
     val notes: List<MurTaskNote> = emptyList(),
     val result: String = "",
+    val planJson: String = "",
+    val blockerReason: String = "",
+    val verified: Boolean = false,
 )
 
 data class MurSkill(

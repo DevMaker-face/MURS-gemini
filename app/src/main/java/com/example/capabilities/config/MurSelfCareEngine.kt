@@ -193,6 +193,7 @@ object MurSelfCareEngine {
         quietHoursEnd: String? = null,
         proactiveLevel: String? = null,
         cameraAwarenessEnabled: Boolean? = null,
+        cameraGazeSeconds: Int? = null,
     ): MurCapabilitiesConfig {
         var next = current
         if (autonomousManagement != null) {
@@ -251,6 +252,9 @@ object MurSelfCareEngine {
                 cameraAwarenessEnabled = cameraAwarenessEnabled,
                 cameraUserExplicitlyDisabled = !cameraAwarenessEnabled,
             )
+        }
+        if (cameraGazeSeconds != null) {
+            next = next.copy(cameraGazeIntervalSec = cameraGazeSeconds.coerceIn(15, 45))
         }
         return next
     }

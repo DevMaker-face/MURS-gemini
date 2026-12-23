@@ -195,6 +195,7 @@ data class NetworkingWirePacket(
     val boardPost: CircleBulletinPost? = null,
     val boardPosts: List<CircleBulletinPost> = emptyList(),
     val boardReply: BoardReply? = null,
+    val introducedInviteCard: String = "",
     val sentAtMs: Long = System.currentTimeMillis(),
 )
 

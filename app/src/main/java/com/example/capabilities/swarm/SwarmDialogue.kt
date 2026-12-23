@@ -633,6 +633,37 @@ class SwarmDialogueEngine(
         }
     }
 
+    private val recentTextsByPeer = HashMap<String, ArrayDeque<String>>()
+
+    /**
+     * Registra un turno reciente de conversación y detecta bucle semántico (>=72% de similitud con
+     * los últimos mensajes en ese hilo) para evitar quemar tokens repitiendo saludos o frases.
+     */
+    fun recordAndCheckSemanticLoop(peerId: String, candidateText: String): Boolean = synchronized(lock) {
+        val cleanId = peerId.trim().lowercase()
+        val cleanText = candidateText.trim()
+        if (cleanId.isEmpty() || cleanText.length < 10) return@synchronized false
+        val history = recentTextsByPeer.getOrPut(cleanId) { ArrayDeque() }
+        val candTokens = com.example.capabilities.memory.LocalHybridRetriever.tokenize(cleanText).toSet()
+        val isLoop = if (candTokens.size >= 3) {
+            history.any { prev ->
+                val prevTokens = com.example.capabilities.memory.LocalHybridRetriever.tokenize(prev).toSet()
+                if (prevTokens.size < 3) {
+                    false
+                } else {
+                    val inter = candTokens.count { it in prevTokens }.toDouble()
+                    val union = (candTokens union prevTokens).size.coerceAtLeast(1).toDouble()
+                    (inter / union) >= 0.72
+                }
+            }
+        } else {
+            false
+        }
+        history.addLast(cleanText)
+        while (history.size > 4) history.removeFirst()
+        isLoop
+    }
+
     fun onPeerOffline(peerId: String) {
         synchronized(lock) {
             val cleanId = peerId.trim()

@@ -40,15 +40,19 @@ class DeliveryOutbox(private val file: File) {
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true; encodeDefaults = true }
 
+    @Synchronized
     fun read(): List<Delivery> {
         if (!file.exists()) return emptyList()
         return runCatching { json.decodeFromString<List<Delivery>>(file.readText()) }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     private fun save(list: List<Delivery>) {
         // Se conservan solo las últimas [MAX_KEPT] entregas para no crecer sin fin.
         val trimmed = list.sortedByDescending { it.createdAtMs }.take(MAX_KEPT)
-        file.writeText(json.encodeToString(trimmed))
+        runCatching {
+            com.example.capabilities.config.AtomicFileStore.writeTextAtomic(file, json.encodeToString(trimmed))
+        }
     }
 
     /**

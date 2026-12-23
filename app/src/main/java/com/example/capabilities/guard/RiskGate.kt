@@ -192,6 +192,7 @@ object RiskGate {
                 "channel_leave", "salir_canal",
                 "channel_remove", "eliminar_canal",
                 "import_card", "importar_tarjeta",
+                "introduce", "presentar",
                 -> RiskLevel.MODERATE
                 "channel_send", "enviar_canal" -> RiskLevel.SENSITIVE
                 else -> null

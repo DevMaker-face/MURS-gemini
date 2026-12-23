@@ -225,14 +225,14 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
             }
 
             SensorPowerMode.BACKGROUND_LOW_POWER -> {
-                // Perfil de mínimo consumo: acelerómetro con batching (hardware FIFO) y
+                // Perfil de mínimo consumo: acelerómetro con batching amplio (hardware FIFO) y
                 // solo sensores on-change de luz/proximidad. Giroscopio y pulso apagados.
                 register(
                     kind = SensorKind.ACCELEROMETER,
                     samplingPeriodUs = SensorManager.SENSOR_DELAY_NORMAL,
-                    maxLatencyUs = 600_000,
+                    maxLatencyUs = 2_000_000,
                 )
-                register(SensorKind.LIGHT, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 1_500_000)
+                register(SensorKind.LIGHT, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 3_000_000)
                 register(SensorKind.PROXIMITY, SensorManager.SENSOR_DELAY_NORMAL)
             }
 
@@ -290,9 +290,11 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
                     lastEmittedOrientation = orientation
                     lastEmittedMotion = motion
                     _snapshot.update { cur ->
+                        val nextMotionAt = if (shake != null || orientationChanged || motion >= 0.25f) nowMs else cur.lastMotionAtMs
                         cur.copy(
                             orientation = orientation,
                             motionLevelMs2 = motion,
+                            lastMotionAtMs = nextMotionAt,
                             lastShakeAtMs = shake?.timestampMs ?: cur.lastShakeAtMs,
                             lastShakeIntensity = shake?.intensity ?: cur.lastShakeIntensity,
                         )
@@ -313,7 +315,13 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
                 if (values.isNotEmpty()) {
                     val maxRange = e.sensor.maximumRange.coerceAtLeast(1f)
                     val near = values[0] < minOf(maxRange, 5f)
-                    _snapshot.update { it.copy(proximityNear = near) }
+                    _snapshot.update { cur ->
+                        val toggled = cur.proximityNear != null && cur.proximityNear != near
+                        cur.copy(
+                            proximityNear = near,
+                            lastMotionAtMs = if (toggled && !near) nowMs else cur.lastMotionAtMs,
+                        )
+                    }
                 }
             }
 

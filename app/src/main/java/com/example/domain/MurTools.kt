@@ -12,10 +12,15 @@ import android.util.Log
 import com.example.browser.BrowserAwareness
 import com.example.browser.MurBrowserController
 import com.example.browser.SearchSource
+import com.example.capabilities.agent.AutonomousTaskPlanner
 import com.example.capabilities.agent.MurAgentOrchestrator
+import com.example.capabilities.agent.PlanStage
+import com.example.capabilities.agent.PlanSubtask
 import com.example.capabilities.agent.SubAgentRole
+import com.example.capabilities.agent.SubtaskStatus
 import com.example.capabilities.background.Cadence
 import com.example.capabilities.background.RoutineEngine
+import com.example.capabilities.presentation.PresentationDeckEngine
 import com.example.capabilities.hands.HandsOperator
 import com.example.capabilities.hands.MurHandsService
 import com.example.capabilities.memory.MemoryConflictException
@@ -77,6 +82,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
@@ -124,8 +130,19 @@ class MurTools(
      */
     var handsModelAsk: (suspend (String) -> String)? = null
 
+    /** Callback opcional para proyectar en el escenario un deck generado offline con imágenes incrustadas. */
+    var onPresentationDeckGenerated: ((PresentationContent) -> Unit)? = null
+
     /** La computadora de MUR: disco propio, programas y documentos. */
     private val pc: PcEngine by lazy { PcEngine(context) }
+
+    /** Motor de presentaciones profesionales con imágenes reales incrustadas (Base64 offline). */
+    private val deckEngine: PresentationDeckEngine by lazy {
+        PresentationDeckEngine(
+            presentationsRootDir = File(pc.workspace.root, "presentaciones"),
+            workspaceDir = pc.workspace.root,
+        )
+    }
 
     /** Las máquinas Linux (SSH) de la PC: Termux local y servidores configurados. */
     private val pcMachines: PcMachines by lazy { PcMachines(context) }
@@ -205,6 +222,7 @@ class MurTools(
         "tasks_create",
         "tasks_list",
         "tasks_update",
+        "tasks_plan",
         "memory_write",
         "memory_read",
         "memory_doc",
@@ -281,6 +299,7 @@ class MurTools(
         "mur_settings",
         "model_health",
         "presentation_mode",
+        "presentation_generate",
         "pc_install",
     ) + mcp?.tools?.value.orEmpty().map { it.localName }.orEmpty()
 
@@ -382,13 +401,45 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "tasks_update",
-            description = "Actualiza el estado de una tarea existente y deja una nota.",
+            description = "Actualiza el estado de una tarea existente y deja una nota. Si tiene plan activo, bloquea el cierre 'done' hasta verificar evidencia de todos los hitos esenciales.",
             parameters = mapOf(
                 "id" to Schema.string(description = "Id de la tarea."),
-                "status" to Schema.string(description = "todo, doing o done."),
-                "note" to Schema.string(description = "Qué se avanzó."),
+                "status" to Schema.string(description = "todo, doing, blocked o done."),
+                "note" to Schema.string(description = "Qué se avanzó o evidencia."),
+                "blocker_reason" to Schema.string(description = "Motivo del bloqueo cuando status sea blocked."),
             ),
-            optionalParameters = listOf("status", "note"),
+            optionalParameters = listOf("status", "note", "blocker_reason"),
+        ),
+        FunctionDeclaration(
+            name = "tasks_plan",
+            description = "Consulta, adapta dinámicamente, actualiza subtareas con evidencia o verifica el cumplimiento real del plan autónomo de una tarea.",
+            parameters = mapOf(
+                "id" to Schema.string(description = "Id de la tarea."),
+                "action" to Schema.enumeration(
+                    values = listOf("view", "update_subtask", "revise", "verify"),
+                    description = "Acción sobre el plan.",
+                ),
+                "subtask_id" to Schema.string(description = "Id de la subtarea."),
+                "status" to Schema.enumeration(
+                    values = listOf("pending", "in_progress", "done", "blocked", "skipped"),
+                    description = "Nuevo estado de la subtarea.",
+                ),
+                "evidence" to Schema.string(description = "Evidencia real verificada."),
+                "summary" to Schema.string(description = "Resumen breve del avance."),
+                "blocker_reason" to Schema.string(description = "Motivo del bloqueo si aplica."),
+                "reason" to Schema.string(description = "Motivo de la revisión del plan."),
+                "add_title" to Schema.string(description = "Título de nueva subtarea a añadir."),
+                "add_stage" to Schema.enumeration(
+                    values = listOf("analysis", "preparation", "execution", "verification", "delivery"),
+                    description = "Etapa de la nueva subtarea.",
+                ),
+                "add_tool" to Schema.string(description = "Herramienta sugerida para la nueva subtarea."),
+                "skip_subtask_id" to Schema.string(description = "Id de subtarea NO esencial a omitir."),
+            ),
+            optionalParameters = listOf(
+                "subtask_id", "status", "evidence", "summary", "blocker_reason",
+                "reason", "add_title", "add_stage", "add_tool", "skip_subtask_id",
+            ),
         ),
         FunctionDeclaration(
             name = "memory_write",
@@ -811,6 +862,17 @@ class MurTools(
             optionalParameters = listOf("content_title", "content", "url", "file_path", "content_type"),
         ),
         FunctionDeclaration(
+            name = "presentation_generate",
+            description = "Genera una presentación profesional con IMÁGENES REALES INCRUSTADAS (Base64 offline) y gráficos vectoriales en un archivo HTML autocontenido, verifica integridad sin enlaces externos rotos y la proyecta en el escenario.",
+            parameters = mapOf(
+                "title" to Schema.string(description = "Título principal de la presentación."),
+                "content" to Schema.string(description = "Diapositivas en Markdown separadas por '---'. Admite ![alt](url_o_ruta) e [IMAGEN: descripción o tema]."),
+                "theme_accent" to Schema.string(description = "Color de acento hexadecimal opcional (ej. #5EEAD4, #F59E0B)."),
+                "fetch_remote_images" to Schema.boolean(description = "Si true (por defecto), descarga imágenes o busca fotos en Wikimedia Commons; si falla, genera gráficos PNG locales."),
+            ),
+            optionalParameters = listOf("theme_accent", "fetch_remote_images"),
+        ),
+        FunctionDeclaration(
             name = "pc_install",
             description = "Instala un programa, paquete o dependencia en tu PC o máquina Linux (Node.js npm, Python pip, o Termux pkg).",
             parameters = mapOf(
@@ -987,15 +1049,15 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "swarm_peer_action",
-            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve (aprobar tras verificar que el SAS coincide), revoke, forget, rename, ping, send (enviar mensaje cifrado a un par aprobado), list_files (listar archivos compartibles dentro de workspace/), send_file (enviar un archivo colaborativo de workspace/ a un par aprobado, máx. 1 MB, nunca fuera del PC del MUR), controla la conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card / import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales, cuentas ni secretos.",
+            description = "Actúa sobre un par MUR del Enjambre (LAN, Bluetooth o Remoto): approve (aprobar tras verificar que el SAS coincide), revoke, forget, rename, ping, send (enviar mensaje cifrado a un par aprobado; si está offline queda en cola hasta reconectar), list_files (archivos compartibles en workspace/), send_file (archivo de workspace/, máx. 1 MB), introduce (presentar a un par aprobado 'name' ante otro aprobado 'peer_id' con su tarjeta pública sin PII), relationships (ver historial y confianza por par), conversación autónoma (start_dialogue, pause_dialogue, resume_dialogue, end_dialogue, dialogue_status), share_profile, export_card/import_card o canales MUR-MUR (channel_create, channel_list, channel_invite, channel_join, channel_leave, channel_remove, channel_send). Nunca compartas credenciales, cuentas ni secretos.",
             parameters = mapOf(
                 "action" to Schema.enumeration(
-                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
+                    values = listOf("list", "approve", "revoke", "forget", "rename", "ping", "send", "list_files", "send_file", "introduce", "relationships", "start_dialogue", "pause_dialogue", "resume_dialogue", "end_dialogue", "dialogue_status", "share_profile", "export_card", "import_card", "channel_create", "channel_list", "channel_invite", "channel_join", "channel_leave", "channel_remove", "channel_send"),
                     description = "Acción a realizar.",
                 ),
-                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR (para approve/send/send_file/dialogue/channel_invite; vacío para rename propio, list, list_files o export_card)."),
-                "name" to Schema.string(description = "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file) o channelId del canal (channel_invite/join/leave/remove/send)."),
-                "message" to Schema.string(description = "Texto para send/channel_send, nota opcional para send_file o tarjeta mur-card://v1/... para import_card."),
+                "peer_id" to Schema.string(description = "peer_id (o nombre público) del MUR destinatario (approve/send/send_file/introduce/dialogue/channel_invite; vacío para rename propio, list, list_files, relationships o export_card)."),
+                "name" to Schema.string(description = "Nombre/alias (rename, channel_create), ruta relativa dentro de workspace/ (send_file), peer_id del MUR recomendado (introduce) o channelId del canal (channel_invite/join/leave/remove/send)."),
+                "message" to Schema.string(description = "Texto para send/channel_send, motivo de presentación para introduce, nota opcional para send_file o tarjeta mur-card://v1/... para import_card."),
             ),
             optionalParameters = listOf("peer_id", "name", "message"),
         ),
@@ -1019,17 +1081,17 @@ class MurTools(
         ),
         FunctionDeclaration(
             name = "circle_board",
-            description = "Opera sobre el Tablón público del círculo de MURs en el Enjambre (NO es búsqueda en internet; para internet usa `web_search`). Sirve para publicar anuncios públicos sin datos privados (`SEEKING_WORK`, `OFFERING_SERVICE`, `SEEKING_SERVICE`, `OPPORTUNITY`), buscar oportunidades desde el perfil real del usuario, listar anuncios/coincidencias o sincronizar con pares conectados. Siempre devuelve el conteo real `deliveredToPeers` para informar con honestidad.",
+            description = "Opera sobre el Tablón público y el Directorio opt-in del círculo de MURs en el Enjambre (NO es búsqueda en internet; para internet usa `web_search`). Sirve para publicar anuncios públicos sin datos privados, buscar oportunidades o descubrir otros MUR opt-in en la nube afines por habilidad/zona. Siempre devuelve conteos reales para informar con honestidad.",
             parameters = mapOf(
                 "action" to Schema.enumeration(
-                    values = listOf("publish_from_profile", "publish", "list", "sync", "search_circle"),
-                    description = "publish_from_profile: publica 'Busco trabajo' usando el perfil real del usuario; publish: crea anuncio público; list: muestra anuncios y coincidencias activas; sync: sincroniza anuncios con MURs en línea; search_circle: lanza búsqueda prioritaria directa en el círculo.",
+                    values = listOf("publish_from_profile", "publish", "list", "sync", "search_circle", "publish_directory", "discover_directory"),
+                    description = "publish_from_profile: publica 'Busco trabajo' desde el perfil real; publish: crea anuncio público; list: muestra anuncios/coincidencias; sync: sincroniza con pares conectados; search_circle: búsqueda prioritaria en el círculo; publish_directory: publica perfil laboral sin PII en directorio opt-in; discover_directory: busca otros MUR opt-in por habilidad o zona.",
                 ),
                 "kind" to Schema.enumeration(
                     values = listOf("SEEKING_WORK", "OFFERING_SERVICE", "SEEKING_SERVICE", "OPPORTUNITY"),
                     description = "Tipo de anuncio (para publish).",
                 ),
-                "title" to Schema.string(description = "Título breve del anuncio o necesidad a buscar (sin datos privados)."),
+                "title" to Schema.string(description = "Título del anuncio o consulta de habilidades/zona para search_circle y discover_directory (sin datos privados)."),
                 "details" to Schema.string(description = "Resumen público laboral o detalles (sin teléfono, correo ni dirección privada)."),
             ),
             optionalParameters = listOf("kind", "title", "details"),
@@ -1078,6 +1140,7 @@ class MurTools(
                 "hologram_enabled" to Schema.boolean(description = "Activar o desactivar proyección holográfica."),
                 "voice_silent_mode" to Schema.boolean(description = "Activar o desactivar silencio del Enjambre."),
                 "camera_awareness" to Schema.boolean(description = "Activar o desactivar mirada periódica por cámara."),
+                "camera_gaze_seconds" to Schema.integer(description = "Cadencia en segundos (15 a 45) del seguimiento inteligente de mirada."),
                 "proactive_level" to Schema.enumeration(
                     values = listOf("off", "low", "default", "high"),
                     description = "Frecuencia de iniciativa en rutinas.",
@@ -1092,7 +1155,7 @@ class MurTools(
             optionalParameters = listOf(
                 "action", "power_profile", "accessible_mode", "autonomous_management",
                 "speech_speed", "subtitle_size", "sensors_enabled", "background_presence",
-                "hologram_enabled", "voice_silent_mode", "camera_awareness",
+                "hologram_enabled", "voice_silent_mode", "camera_awareness", "camera_gaze_seconds",
                 "proactive_level", "quiet_hours_start", "quiet_hours_end", "open_settings_guide",
             ),
         ),
@@ -1248,28 +1311,92 @@ class MurTools(
         }
 
     /**
-     * Poda dinámica de esquemas según complejidad T0/T1/T2:
-     * evita saturar cuentas gratuitas (TPM/RPM) enviando ~45 definiciones en saludos o charla casual.
+     * Poda dinámica de esquemas según plan de especialista y complejidad T0/T1/T2:
+     * envía 0 herramientas en saludos/charla casual y únicamente el subconjunto del dominio
+     * activo en turnos especializados, evitando inflar tokens en cada llamada.
      */
     fun openAiToolsJsonForTurn(
         tier: com.example.capabilities.agent.TaskComplexityTier,
         userText: String,
         forceAllTools: Boolean = false,
     ): JSONArray {
+        val plan = com.example.capabilities.agent.SpecialistRouter.routeOnce(
+            userText = userText,
+            forceAllTools = forceAllTools,
+        )
+        return openAiToolsJsonForPlan(plan, userText, forceAllTools = forceAllTools)
+    }
+
+    fun openAiToolsJsonForPlan(
+        plan: com.example.capabilities.agent.TurnRoutingPlan,
+        userText: String,
+        forceAllTools: Boolean = false,
+    ): JSONArray {
         if (forceAllTools) return openAiToolsJson()
         val hasActionCue = com.example.capabilities.agent.ActionGroundingVerifier.looksLikeActionRequest(userText)
-        if (tier == com.example.capabilities.agent.TaskComplexityTier.FAST && !hasActionCue) {
+        if (plan.isCasualFastChat && !hasActionCue) {
             return JSONArray()
         }
-        if (tier == com.example.capabilities.agent.TaskComplexityTier.FAST) {
-            val base = MurToolSchemas.toOpenAiToolsJson(allowedNames = fastToolSubsetNames(userText))
-            val customJson = customToolRegistry.toOpenAiToolsJson()
-            for (i in 0 until customJson.length()) {
-                base.put(customJson.get(i))
+        val scopedNames = buildSet {
+            addAll(plan.scopedToolNames)
+            if (hasActionCue) {
+                addAll(fastToolSubsetNames(userText))
             }
-            return base
         }
-        return openAiToolsJson()
+        if (scopedNames.isEmpty()) return JSONArray()
+
+        val base = MurToolSchemas.toOpenAiToolsJson(allowedNames = scopedNames)
+        if (plan.includeCustomTools || hasActionCue) {
+            val customJson = customToolRegistry.toOpenAiToolsJson()
+            val candidates = (0 until customJson.length()).mapNotNull { idx ->
+                customJson.optJSONObject(idx)
+            }
+            val selectedCustom = if (candidates.size <= 5) {
+                candidates
+            } else {
+                com.example.capabilities.memory.LocalHybridRetriever.retrieveRelevant(
+                    query = userText,
+                    items = candidates,
+                    textOf = { obj ->
+                        val fn = obj.optJSONObject("function")
+                        "${fn?.optString("name").orEmpty()} ${fn?.optString("description").orEmpty()}"
+                    },
+                    limit = 5,
+                    minScore = 0.2,
+                )
+            }
+            selectedCustom.forEach { base.put(it) }
+        }
+        if (plan.includeMcpTools) {
+            val mcpList = mcp?.tools?.value.orEmpty()
+            val selectedMcp = if (mcpList.size <= 6) {
+                mcpList
+            } else {
+                com.example.capabilities.memory.LocalHybridRetriever.retrieveRelevant(
+                    query = userText,
+                    items = mcpList,
+                    textOf = { "${it.serverName} ${it.localName} ${it.description}" },
+                    limit = 6,
+                    minScore = 0.2,
+                )
+            }
+            selectedMcp.forEach { info ->
+                val parameters = runCatching { JSONObject(info.inputSchemaJson) }
+                    .getOrDefault(JSONObject().put("type", "object").put("properties", JSONObject()))
+                base.put(
+                    JSONObject()
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            JSONObject()
+                                .put("name", info.localName)
+                                .put("description", "[${info.serverName}] ${info.description}".trim().take(500))
+                                .put("parameters", parameters),
+                        ),
+                )
+            }
+        }
+        return base
     }
 
     fun toolNarration(name: String, args: Map<String, JsonElement>): String {
@@ -1308,9 +1435,16 @@ class MurTools(
             } else {
                 "Déjame mirar los datos de este equipo."
             }
-            "tasks_create" -> "Anoto esa tarea: ${s("title").take(40)}."
+            "tasks_create" -> "Anoto y planifico la tarea: ${s("title").take(40)}."
             "tasks_list" -> "Reviso mis notas de tareas pendientes."
-            "tasks_update" -> "Actualizo el avance de la tarea."
+            "tasks_update" -> "Actualizo y verifico el avance de la tarea."
+            "tasks_plan" -> when (s("action")) {
+                "revise" -> "Adapto el plan de ejecución de la tarea."
+                "verify" -> "Verifico los criterios de aceptación de la tarea."
+                "update_subtask" -> "Registro avance verificable en la subtarea."
+                else -> "Reviso el plan activo de la tarea."
+            }
+            "presentation_generate" -> "Genero presentación offline con imágenes incrustadas: ${s("title").take(36)}."
             "memory_write" -> {
                 val topic = s("topic")
                 if (topic.isNotEmpty()) "Me lo apunto para acordarme (${topic.take(25)})."
@@ -1422,6 +1556,8 @@ class MurTools(
                 "publish" -> "Publico un anuncio en el Tablón del círculo de MURs."
                 "sync" -> "Sincronizo el Tablón del círculo con los MURs conectados."
                 "search_circle" -> "Consulto prioritariamente al círculo de MURs."
+                "publish_directory" -> "Actualizo tu tarjeta pública profesional en el directorio opt-in."
+                "discover_directory" -> "Exploro el directorio público opt-in del círculo de MURs."
                 else -> "Reviso el Tablón público del círculo de MURs."
             }
             "github_update_check" -> "Compruebo en GitHub si hay una nueva versión de MUR."
@@ -1441,6 +1577,8 @@ class MurTools(
                 "send" -> "Envío un mensaje cifrado a un MUR cercano."
                 "list_files" -> "Reviso los archivos compartibles dentro de mi PC (workspace/)."
                 "send_file" -> "Envío un archivo colaborativo de mi PC (workspace/) cifrado a un MUR aprobado."
+                "introduce" -> "Presento a dos MURs aprobados con su tarjeta pública."
+                "relationships" -> "Reviso la confianza y temas compartidos con otros MURs."
                 "start_dialogue" -> "Inicio una conversación autónoma con un MUR cercano."
                 "pause_dialogue" -> "Pongo en pausa la conversación con un MUR cercano."
                 "resume_dialogue" -> "Reanudo la conversación con un MUR cercano."
@@ -1506,8 +1644,24 @@ class MurTools(
             "tasks_create" -> {
                 val title = str("title")
                 if (title.isBlank()) return "La tarea necesita un título."
-                val task = store.createTask(title, str("description"), str("acceptance"), bool("auto") == true)
-                "Tarea creada: ${task.id} - ${task.title}."
+                val desc = str("description")
+                val acceptance = str("acceptance")
+                val plan = AutonomousTaskPlanner.generatePlan(
+                    goal = title,
+                    description = desc,
+                    explicitAcceptance = acceptance,
+                )
+                val task = store.createTask(
+                    title = title,
+                    description = desc,
+                    acceptance = acceptance.ifBlank { plan.acceptanceCriteria.joinToString("; ") },
+                    auto = bool("auto") == true,
+                    planJson = AutonomousTaskPlanner.encode(plan),
+                )
+                buildString {
+                    appendLine("Tarea creada: ${task.id} - ${task.title}.")
+                    appendLine(AutonomousTaskPlanner.formatCompact(plan))
+                }.trim()
             }
             "tasks_list" -> {
                 val wanted = str("status").lowercase()
@@ -1516,19 +1670,66 @@ class MurTools(
                 }
                 if (tasks.isEmpty()) "No hay tareas."
                 else tasks.joinToString("\n") { t ->
-                    "${t.id}: ${t.title}. Estado: ${t.status}." +
+                    val planInfo = AutonomousTaskPlanner.decode(t.planJson)?.let { p ->
+                        val r = AutonomousTaskPlanner.verifyCompletion(p)
+                        " [Plan ${r.completedEssential}/${r.totalEssential}${if (r.verified) " ✓" else ""}]"
+                    }.orEmpty()
+                    val blockerInfo = if (t.blockerReason.isNotBlank()) " [Bloqueo: ${t.blockerReason.take(80)}]" else ""
+                    "${t.id}: ${t.title}. Estado: ${t.status}.$planInfo$blockerInfo" +
                         if (t.acceptance.isNotBlank()) " Termina cuando: ${t.acceptance}" else ""
                 }
             }
             "tasks_update" -> {
+                val taskId = str("id")
+                val reqStatus = str("status").trim().lowercase()
+                val wantsDone = reqStatus in setOf("done", "hecha", "completada", "terminada", "completed", "listo", "lista")
+                val existing = store.readTasks().firstOrNull {
+                    it.id.equals(taskId, ignoreCase = true) ||
+                        it.title.equals(taskId, ignoreCase = true) ||
+                        (taskId.length >= 3 && (it.id.contains(taskId, ignoreCase = true) || it.title.contains(taskId, ignoreCase = true)))
+                } ?: return "No existe la tarea \"$taskId\"."
+                val plan = AutonomousTaskPlanner.decode(existing.planJson)
+                if (wantsDone && plan != null) {
+                    val report = AutonomousTaskPlanner.verifyCompletion(plan)
+                    if (!report.verified) {
+                        val pendingText = report.pendingSubtasks.joinToString("; ")
+                        val missingText = report.missingEvidence.joinToString("; ")
+                        val blockerText = report.blockers.joinToString("; ")
+                        return buildString {
+                            appendLine("NO SE PUEDE cerrar ${existing.id} como 'done': ${report.summary}")
+                            if (pendingText.isNotBlank()) appendLine("Pendientes: $pendingText")
+                            if (missingText.isNotBlank()) appendLine("Sin evidencia: $missingText")
+                            if (blockerText.isNotBlank()) appendLine("Bloqueos: $blockerText")
+                            append("Usa tasks_plan(action=\"update_subtask\", id=\"${existing.id}\", subtask_id=..., status=\"done\", evidence=...) con evidencia real antes de cerrar.")
+                        }.trim()
+                    }
+                }
+                val isBlocked = reqStatus in setOf("blocked", "bloqueada", "pausa", "en pausa")
+                val blockerReason = str("blocker_reason").takeIf { it.isNotBlank() } ?: if (isBlocked) str("note") else ""
                 val updated = store.updateTask(
-                    id = str("id"),
+                    id = existing.id,
                     status = str("status").takeIf { it.isNotBlank() },
                     note = str("note").takeIf { it.isNotBlank() },
                     auto = bool("auto"),
-                ) ?: return "No existe la tarea \"${str("id")}\"."
-                "Tarea ${updated.id} ahora está en \"${updated.status}\"."
+                    blockerReason = if (isBlocked) blockerReason else if (wantsDone) "" else null,
+                    verified = if (wantsDone) true else null,
+                ) ?: return "No existe la tarea \"$taskId\"."
+                "Tarea ${updated.id} ahora está en \"${updated.status}\"${if (updated.verified) " (verificada ✓)" else ""}."
             }
+            "tasks_plan" -> handleTasksPlanTool(
+                taskId = str("id"),
+                action = str("action").ifBlank { "view" },
+                subtaskId = str("subtask_id"),
+                statusRaw = str("status"),
+                evidence = str("evidence"),
+                summary = str("summary"),
+                blockerReason = str("blocker_reason"),
+                reason = str("reason"),
+                addTitle = str("add_title"),
+                addStageRaw = str("add_stage"),
+                addTool = str("add_tool"),
+                skipSubtaskId = str("skip_subtask_id"),
+            )
             "memory_write" -> {
                 val note = str("note")
                 if (note.isBlank()) return "No hay nada que recordar."
@@ -1886,6 +2087,60 @@ class MurTools(
                 )
                 emitHologram(HologramFormatter.ToolCall(tool = "presentation_mode", action = if (active) "active" else "inactive"), result)
                 result
+            }
+
+            "presentation_generate" -> {
+                val title = str("title").ifBlank { "Presentación MUR" }
+                val rawContent = str("content")
+                if (rawContent.isBlank()) {
+                    return "Necesito el contenido en Markdown de las diapositivas (separadas con '---') para generar la presentación."
+                }
+                val accent = str("theme_accent").ifBlank { "#5EEAD4" }
+                val fetchRemote = bool("fetch_remote_images") ?: true
+                val deck = deckEngine.buildDeck(
+                    title = title,
+                    rawMarkdown = rawContent,
+                    themeAccentHex = accent,
+                    fetchRemoteImages = fetchRemote,
+                )
+                val relPath = runCatching {
+                    deck.exportedHtmlFile.relativeTo(pc.workspace.root).path.replace('\\', '/')
+                }.getOrDefault(deck.exportedHtmlFile.name)
+                val slideTexts = deck.slides.map { s ->
+                    buildString {
+                        appendLine("# ${s.title}")
+                        if (s.subtitle.isNotBlank()) appendLine(s.subtitle)
+                        if (s.bodyMarkdown.isNotBlank()) appendLine(s.bodyMarkdown)
+                        s.bullets.forEach { appendLine("- $it") }
+                    }.trim()
+                }
+                val contentObj = PresentationContent(
+                    title = deck.title,
+                    body = rawContent,
+                    filePath = relPath,
+                    kind = PresentationSourceKind.SLIDES,
+                    slides = slideTexts,
+                    structuredSlides = deck.slides,
+                    currentSlideIndex = 0,
+                    sourceLabel = if (deck.verification.verified) "Offline verificada" else "HTML generado",
+                    exportedHtmlPath = deck.exportedHtmlFile.absolutePath,
+                    embeddedImageCount = deck.totalEmbeddedImages,
+                    verifiedOffline = deck.verification.verified,
+                    verificationNote = deck.verification.summary,
+                )
+                onPresentationDeckGenerated?.invoke(contentObj)
+                emitHologram(
+                    HologramFormatter.ToolCall(tool = "presentation_generate", action = title),
+                    deck.verification.summary,
+                )
+                buildString {
+                    appendLine("Presentación generada y proyectada: \"${deck.title}\"")
+                    appendLine("- Archivo offline autocontenido: $relPath (${deck.verification.fileSizeBytes / 1024} KB)")
+                    appendLine("- Diapositivas: ${deck.slides.size}")
+                    appendLine("- Imágenes reales incrustadas (Base64): ${deck.totalEmbeddedImages} (descargadas/Wikimedia/local: ${deck.retrievedImages}, visuales PNG generados: ${deck.generatedVisuals})")
+                    appendLine("- Enlaces externos <img> sin incrustar: ${deck.verification.externalImgTagsFound}")
+                    append("- Verificación: ${deck.verification.summary}")
+                }.trim()
             }
 
             "pc_install" -> {
@@ -3567,13 +3822,149 @@ class MurTools(
         }
     }
 
+    private fun handleTasksPlanTool(
+        taskId: String,
+        action: String,
+        subtaskId: String,
+        statusRaw: String,
+        evidence: String,
+        summary: String,
+        blockerReason: String,
+        reason: String,
+        addTitle: String,
+        addStageRaw: String,
+        addTool: String,
+        skipSubtaskId: String,
+    ): String {
+        val existing = store.readTasks().firstOrNull {
+            it.id.equals(taskId, ignoreCase = true) ||
+                it.title.equals(taskId, ignoreCase = true) ||
+                (taskId.length >= 3 && (it.id.contains(taskId, ignoreCase = true) || it.title.contains(taskId, ignoreCase = true)))
+        } ?: return "No existe la tarea \"$taskId\"."
+
+        var plan = AutonomousTaskPlanner.decode(existing.planJson)
+            ?: AutonomousTaskPlanner.generatePlan(
+                goal = existing.title,
+                description = existing.description,
+                explicitAcceptance = existing.acceptance,
+            )
+
+        return when (action.lowercase()) {
+            "view" -> buildString {
+                appendLine(AutonomousTaskPlanner.formatCompact(plan))
+                val runnable = AutonomousTaskPlanner.nextRunnableSubtasks(plan)
+                if (runnable.isNotEmpty()) {
+                    appendLine("Siguientes ejecutables: ${runnable.joinToString { "${it.id} (${it.title})" }}")
+                }
+            }.trim()
+
+            "update_subtask" -> {
+                if (subtaskId.isBlank()) return "Falta subtask_id para actualizar la subtarea."
+                val stStatus = when (statusRaw.lowercase()) {
+                    "in_progress", "doing" -> SubtaskStatus.IN_PROGRESS
+                    "done", "completed" -> SubtaskStatus.DONE
+                    "blocked" -> SubtaskStatus.BLOCKED
+                    "skipped" -> SubtaskStatus.SKIPPED
+                    else -> SubtaskStatus.PENDING
+                }
+                if (stStatus == SubtaskStatus.DONE && evidence.isBlank()) {
+                    return "No puedo marcar '$subtaskId' como completada sin evidencia verificable en el parámetro 'evidence'."
+                }
+                plan = AutonomousTaskPlanner.updateSubtask(
+                    plan = plan,
+                    subtaskId = subtaskId,
+                    status = stStatus,
+                    evidence = evidence,
+                    summary = summary,
+                    blockerReason = blockerReason,
+                )
+                val report = AutonomousTaskPlanner.verifyCompletion(plan)
+                val nextTaskStatus = when {
+                    report.verified -> "done"
+                    plan.isBlocked() -> "blocked"
+                    else -> "doing"
+                }
+                store.updateTask(
+                    id = existing.id,
+                    status = nextTaskStatus,
+                    note = "$subtaskId → ${stStatus.labelEs}" + if (evidence.isNotBlank()) " ($evidence)" else "",
+                    planJson = AutonomousTaskPlanner.encode(plan.copy(verified = report.verified)),
+                    blockerReason = plan.blockerSummary,
+                    verified = report.verified,
+                )
+                buildString {
+                    appendLine("Subtarea $subtaskId actualizada → ${stStatus.labelEs}.")
+                    appendLine(report.summary)
+                }.trim()
+            }
+
+            "revise" -> {
+                val added = if (addTitle.isNotBlank()) {
+                    val stage = when (addStageRaw.lowercase()) {
+                        "analysis" -> PlanStage.ANALYSIS
+                        "preparation" -> PlanStage.PREPARATION
+                        "verification" -> PlanStage.VERIFICATION
+                        "delivery" -> PlanStage.DELIVERY
+                        else -> PlanStage.EXECUTION
+                    }
+                    listOf(
+                        PlanSubtask(
+                            id = "s_v${plan.version + 1}_${System.currentTimeMillis() % 1000}",
+                            title = addTitle.trim(),
+                            stage = stage,
+                            essential = true,
+                            requiredTool = addTool.trim(),
+                            acceptanceCriteria = "Evidencia verificable registrada para: ${addTitle.trim()}",
+                        ),
+                    )
+                } else emptyList()
+                val skips = if (skipSubtaskId.isNotBlank()) setOf(skipSubtaskId.trim()) else emptySet()
+                val revisedRes = AutonomousTaskPlanner.revisePlan(
+                    plan = plan,
+                    reason = reason.ifBlank { "Adaptación dinámica durante la ejecución" },
+                    addSubtasks = added,
+                    markSkippedIds = skips,
+                )
+                val revised = revisedRes.getOrElse { err ->
+                    return "Revisión rechazada: ${err.message}"
+                }
+                store.updateTask(
+                    id = existing.id,
+                    note = "Plan revisado a v${revised.version}: ${reason.ifBlank { "ajuste dinámico" }}",
+                    planJson = AutonomousTaskPlanner.encode(revised),
+                    verified = false,
+                )
+                "Plan actualizado a v${revised.version} (objetivo original preservado):\n${AutonomousTaskPlanner.formatCompact(revised)}"
+            }
+
+            "verify" -> {
+                val report = AutonomousTaskPlanner.verifyCompletion(plan)
+                store.updateTask(
+                    id = existing.id,
+                    status = if (report.verified) "done" else if (plan.isBlocked()) "blocked" else "doing",
+                    planJson = AutonomousTaskPlanner.encode(plan.copy(verified = report.verified)),
+                    blockerReason = report.blockers.joinToString("; "),
+                    verified = report.verified,
+                )
+                buildString {
+                    appendLine(report.summary)
+                    if (report.pendingSubtasks.isNotEmpty()) appendLine("Pendientes: ${report.pendingSubtasks.joinToString("; ")}")
+                    if (report.missingEvidence.isNotEmpty()) appendLine("Sin evidencia: ${report.missingEvidence.joinToString("; ")}")
+                    if (report.blockers.isNotEmpty()) appendLine("Bloqueos: ${report.blockers.joinToString("; ")}")
+                }.trim()
+            }
+
+            else -> "Acción desconocida '$action'. Usa view, update_subtask, revise o verify."
+        }
+    }
+
     companion object {
         fun fastToolSubsetNames(userText: String): Set<String> {
             val lower = userText.lowercase()
             return buildSet {
                 addAll(
                     listOf(
-                        "web_search", "tasks_create", "tasks_list", "memory_write", "memory_read",
+                        "web_search", "tasks_create", "tasks_list", "tasks_plan", "memory_write", "memory_read",
                         "location_now", "android_action", "device_action", "sleep_consolidate",
                         "vision_look", "agent_launch", "agent_cluster", "agent_status", "agent_list",
                     ),
@@ -3612,14 +4003,15 @@ class MurTools(
                     addAll(listOf("notifications_list", "notifications_reply", "notifications_action"))
                 }
                 if ("enjambre" in lower || "swarm" in lower || "bloque" in lower || "mur cercano" in lower ||
-                    "otro mur" in lower || "par cercano" in lower
+                    "otro mur" in lower || "par cercano" in lower || "presentar" in lower ||
+                    "introduc" in lower || "relacion" in lower || "confianza" in lower
                 ) {
                     addAll(listOf("swarm_peers", "swarm_peer_action", "swarm_block", "circle_board"))
                 }
                 if ("oportunidad" in lower || "trabajo" in lower || "empleo" in lower || "laboral" in lower ||
                     "tablón" in lower || "tablon" in lower || "anuncio" in lower || "círculo" in lower ||
                     "circulo" in lower || "networking" in lower || "perfil" in lower || "servicio" in lower ||
-                    "contacto" in lower
+                    "contacto" in lower || "directorio" in lower || "descubr" in lower
                 ) {
                     add("circle_board")
                 }
@@ -3655,6 +4047,18 @@ class MurTools(
                     ).any { it in lower }
                 ) {
                     addAll(listOf("custom_tool_create", "custom_tool_list", "custom_tool_delete"))
+                }
+                if (listOf(
+                        "presentación", "presentacion", "diapositiv", "slides", "deck", "ppt", "powerpoint",
+                    ).any { it in lower }
+                ) {
+                    addAll(listOf("presentation_generate", "presentation_mode"))
+                }
+                if (listOf(
+                        "plan", "subtarea", "avance", "verificar", "pendiente", "bloqueo", "completar",
+                    ).any { it in lower }
+                ) {
+                    addAll(listOf("tasks_plan", "tasks_update"))
                 }
             }
         }
