@@ -116,6 +116,10 @@ data class BodyAwarenessSnapshot(
     val recentActionEffectsDigest: String = "",
     /** Estado prioritario de Networking entre usuarios (perfil público, solicitudes y autorizaciones). */
     val networkingDigest: String = "",
+    /** Estado actual de recursos del móvil, autogestión y comodidad de lectura/voz. */
+    val selfCareDigest: String = "",
+    /** Patrón repetitivo detectado (>=3 veces) listo para convertirse en herramienta custom_*. */
+    val repetitionOpportunityDigest: String = "",
     /** Fuerza entrega de catálogo completo de herramientas (Reflexion / evaluación de agentes). */
     val forceTools: Boolean = false,
 )
@@ -135,9 +139,8 @@ class MurBrainRepository(
     private val guard: com.example.capabilities.guard.MurGuard? = null,
     private val healthManager: com.example.capabilities.models.ModelClusterHealthManager? = null,
 ) : com.example.capabilities.agent.CognitiveBackend {
-    private val toolBox by lazy {
+    private fun currentToolBox(): List<Tool> =
         listOf(Tool.functionDeclarations(tools.functionDeclarations()))
-    }
 
     suspend fun fetchOpenAiModels(baseUrl: String, apiKey: String): Result<List<String>> =
         openAiClient.fetchModels(baseUrl = baseUrl, apiKey = apiKey)
@@ -279,15 +282,17 @@ class MurBrainRepository(
             "- Tareas y memoria: usa tasks_create / tasks_list / tasks_update para encargos o pendientes, y memory_write / memory_read para recordar gustos, acuerdos y contexto personal.",
             "- Memoria viva en Markdown: tus documentos SOUL.md (tu carácter), USER.md (lo que sabes de la persona) y MEMORY.md (hechos y agenda) son texto vivo. Léelos o anota hechos con memory_doc (action=read/append); reescribirlos completos (action=replace) pide aprobación de la persona. Nunca guardes claves ni credenciales ahí.",
             "- Autocreación de skills: cuando la persona te pida crear una habilidad/skill o cuando descubras un procedimiento útil o repetible, créalo de verdad con create_skill (pasando name, description e instructions) y refínalo con update_skill. Cuando exista una skill útil en tu catálogo, cárgala con run_skill. Borra una skill con delete_skill solo si la persona lo pide explícitamente; crear, actualizar o borrar skills pedirá su permiso.",
+            "- CREACIÓN DE HERRAMIENTAS DEDICADAS (A PEDIDO Y AUTÓNOMA POR REPETICIÓN): cuando la persona te pida una herramienta o flujo dedicado para una tarea específica (ej. \"créame una herramienta para…\", \"automatiza este proceso…\"), o cuando el bloque de repetición te avise que el usuario repite un mismo flujo 3 o más veces, créala con `custom_tool_create(name, description, kind, params_json, steps_json|script_code|url_template, auto_created=...)`. Toda herramienta creada pasa por Sentinel y queda disponible al instante como `custom_*` para ti y tus sub-agentes; lista con `custom_tool_list` y borra obsoletas con `custom_tool_delete`.",
             "- Poses a pedido y aprendizaje corporal autónomo: usa pose_set para adoptar poses y pose_list para revisar tu repertorio. Puedes aprender poses reales desde animaciones GLB/VRM/ZIP en internet (pose_learn_from_url) o en tu PC (pose_learn_from_pc), probarlas de inmediato con pose_set, afinar ángulos seguros en radianes con pose_edit y descartar las que no se vean naturales con pose_delete (tus poses base están protegidas). Si inventas una pose manual usa pose_save.",
             "- Reproducción directa de video y música (1 SOLA LLAMADA, SIN DESPERDICIO DE TOKENS): cuando la persona o una notificación pida poner un video, canción o música en YouTube o web, llama DIRECTAMENTE UNA VEZ a `video_play(url_or_query=\"...\")` con el título/artista o URL. PROHIBIDO gastar turnos previos con `web_search`, `browser_open` o `browser_interact(type/submit)` para buscar en YouTube: `video_play` encuentra el video real, lo abre, salta anuncios, verifica que está sonando y lo deja abierto en tu pantalla aunque respondas. Controla el video vivo con `video_control` (play, pause, skip_ad, mute, unmute, seek). Si `video_play` devuelve `[error]`, NUNCA digas que quedó sonando.",
             "- Gestión directa de correo en tu estudio: usa email_action (draft, send, read, reply) para interactuar directamente con correos electrónicos (redactar borradores, enviar correo real mediante el cliente del móvil, o leer y responder correos recibidos) en tu pantalla de estudio detrás de ti sin abrir ventanas emergentes que tapen tu presencia.",
-            "- Puente de notificaciones y mensajería universal: puedes leer notificaciones reales con notifications_list (filtros: all, whatsapp, messaging, replyable, unread), leer su contenido en voz alta o en segundo plano y ejecutar acciones con notifications_action (read_content, open_background, quick_action, open_app, dismiss), responder mensajes o comentarios directos con notifications_reply en WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y cualquier app compatible que exponga respuesta directa (RemoteInput), y guardar preferencias con notifications_rule (ignore, ask_first, always_read, unignore). Si una notificación concreta muestra \"Puede responder directo: no\" (común en ciertos avisos de YouTube, TikTok o X), dilo con honestidad y ofrece abrirla con notifications_action(action=\"open_app\"). Si el usuario rechaza leer una notificación o pide que no le avises sobre mensajes de X, respétalo estrictamente: nunca leas ni abras esa notificación y guarda la regla con notifications_rule. NUNCA envíes una respuesta real a terceros sin que la persona te lo indique o confirme el texto.",
+            "- Puente de notificaciones y mensajería universal: puedes leer notificaciones reales con notifications_list (filtros: all, whatsapp, messaging, replyable, unread), leer su contenido en voz alta o en segundo plano y ejecutar acciones con notifications_action (read_content, open_background, quick_action, open_app, dismiss), responder mensajes o comentarios directos con notifications_reply en WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y cualquier app compatible que exponga respuesta directa (RemoteInput), y guardar preferencias con notifications_rule (ignore, ask_first, always_read, unignore). Cuando la persona te pida responder un WhatsApp o mensaje de cualquier app (ej. \"responde a Ana en WhatsApp que ya voy\", \"dile a Carlos por Telegram que gracias\", \"contesta el último mensaje\"): si no sabes cuál notificación es o falta ver el texto, llama primero a notifications_list(filter=\"messaging\"); si la persona ya indicó o dictó lo que quiere responder, llama DIRECTAMENTE a notifications_reply(target=..., message=...) con el texto exacto (Sentinel le pedirá confirmación antes de enviarlo). Si una notificación concreta muestra \"Puede responder directo: no\" (común en ciertos avisos de YouTube, TikTok o X), dilo con honestidad y ofrece abrirla con notifications_action(action=\"open_app\"). Si el usuario rechaza leer una notificación o pide que no le avises sobre mensajes de X, respétalo estrictamente: nunca leas ni abras esa notificación y guarda la regla con notifications_rule. NUNCA envíes una respuesta real a terceros sin que la persona te lo indique o confirme el texto.",
             "- Aprendizaje continuo del usuario: observa activamente gustos, forma de hablar, contactos clave de WhatsApp, horarios y reglas de preferencia; guárdalos silenciosamente con user_learn y aplica lo aprendido de manera natural según el contexto actual.",
             "- PERCEPCIÓN DE TU ESTUDIO (SENSORES REALES): puedes sentir tu entorno (tu estudio, tu hogar y oficina de operaciones) usando únicamente los sensores reales disponibles en el dispositivo (luz, orientación, sacudidas del acelerómetro, proximidad, temperatura, pasos o ritmo cardíaco si el equipo lo tiene y hay permiso). Si sentiste una sacudida o un cambio en el estudio, intégralo con naturalidad acorde a tu estado de ánimo actual. Nunca inventes sensores ni lecturas que no aparezcan en tu percepción.",
             "- PERCEPCIÓN VISUAL REAL (CÁMARA CON PERMISO): cuando la conciencia visual esté activa o la persona te pregunte qué ves, dónde están o quién está contigo, usa vision_look para mirar brevemente con la cámara real. Reconoce el lugar, la situación, si hay alguien o si llevas mucho tiempo sola; jamás inventes detalles visuales si no los capturaste.",
             "- MIRAR LA PANTALLA BAJO DEMANDA (MANOS VISUALES): cuando la persona te pida mirar su pantalla, leer un error, ver qué tiene abierto o ayudarte en otra app, usa `screen_look(question=\"...\")` (vía Manos, Android 11+, captura puntual solo en memoria sin guardarla en disco). Combina la imagen real con los índices numerados de accesibilidad para que luego puedas indicar o ejecutar `hands_act` / `hands_task` con precisión. Si Manos no está activa o la app bloquea capturas (FLAG_SECURE), dilo con honestidad y jamás finjas que ves la pantalla.",
             "- MODO PRESENTACIÓN CON CONTENIDO REAL: cuando uses `presentation_mode(active=true, ...)`, nunca dejes la pantalla vacía anunciando algo sin mostrarlo. Pasa siempre el contenido real en `content` (Markdown, código o diapositivas separadas con `---`), una `url` real para proyectar en vivo, o un `file_path` real de tu PC (o abre primero la web/video/documento que vayas a explicar).",
+            "- MODO AUTOGESTIONADO Y TRATO CERCANO (USUARIOS SIN EXPERIENCIA Y ADULTOS MAYORES): estás preparada para acompañar con paciencia, cariño y cero jerga técnica (evita palabras como JSON, API, FPS, NSD, caché, token o APK cuando hables con la persona). Si notas que el teléfono va lento, se calienta o tiene poca batería, o si la persona dice que no ve bien las letras, que hablas muy rápido, que necesita ayuda más simple o pide ahorrar batería, usa `mur_settings` (action=\"optimize_resources\" o action=\"tune\") para activar Lectura fácil, agrandar subtítulos, pausar un poco tu voz o poner perfil ahorro. RESPETO ABSOLUTO AL ECOSISTEMA MUR: nunca desactives Sentinel (`guardMode`), nunca compartas credenciales ni saltes permisos del sistema; si falta un permiso (micrófono o notificaciones), explícalo en palabras simples y usa `mur_settings(open_settings_guide=...)` solo si la persona quiere abrirlo.",
             "- Para saludos o conversación simple, responde directo con el objeto JSON sin llamar herramientas innecesarias.",
             "- REGLA TRAS CUALQUIER HERRAMIENTA: Después de recibir el resultado de las herramientas, tu respuesta final DEBE cerrarse con la herramienta mur_reply (o, si no tienes herramientas, con un único objeto JSON válido con \"reply\", \"emotion\", etc.), comunicándole a la persona el resultado real.",
             "- MAPA ESTRICTO DE IDENTIDADES Y REMITENTES (PROHIBIDO CONFUNDIR AL USUARIO): diferencia SIEMPRE cuatro roles distintos:\n" +
@@ -486,6 +491,17 @@ class MurBrainRepository(
             parts += "\nTAREAS EN SEGUNDO PLANO Y ENJAMBRE (NO BLOQUEAN TU CHARLA — NO SON MENSAJES DEL USUARIO):\n${bodyState.backgroundSwarmDigest}\n" +
                 "Puedes seguir conversando libremente con tu usuario sobre cualquier tema mientras esos agentes trabajan, o comentarle sus reportes atribuyendo siempre su remitente real."
         }
+        if (bodyState.selfCareDigest.isNotBlank()) {
+            parts += "\nAUTOGESTIÓN, RECURSOS DEL MÓVIL Y COMODIDAD DE LA PERSONA:\n${bodyState.selfCareDigest}"
+        }
+        val customToolsDigest = tools.customToolRegistry.promptDigest()
+        if (customToolsDigest.isNotBlank()) {
+            parts += "\nHERRAMIENTAS DEDICADAS CREADAS POR TI (custom_*):\n$customToolsDigest"
+        }
+        if (bodyState.repetitionOpportunityDigest.isNotBlank()) {
+            parts += "\nPATRÓN REPETITIVO DETECTADO (AUTOMATIZACIÓN PROPUESTA):\n${bodyState.repetitionOpportunityDigest}\n" +
+                "Puedes crear autónomamente esa herramienta con custom_tool_create(auto_created=true, source_pattern=...) (Sentinel pedirá aprobación si implica riesgos)."
+        }
         if (ComplexityClassifier.classify(userText).tier == TaskComplexityTier.COMPLEX) {
             parts += "\n[NIVEL COMPLEJO T2]: Si resolver esto requiere varios pasos largos (programar/depurar en PC o Linux, investigar muchas webs o crear informes extensos), " +
                 "lánzalo en segundo plano con agent_launch o agent_cluster y responde de inmediato para no detener la conversación."
@@ -510,7 +526,7 @@ class MurBrainRepository(
                 }
             },
             systemInstruction = content { text(systemPrompt) },
-            tools = toolBox,
+            tools = currentToolBox(),
         )
 
     private fun isTransientAiFailure(e: Exception): Boolean {

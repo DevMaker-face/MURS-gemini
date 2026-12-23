@@ -85,6 +85,8 @@ data class SubAgentSession(
     // --- Durabilidad, verificación y comunicación (Swarm / Harness) ---
     val complexityTier: TaskComplexityTier = TaskComplexityTier.STANDARD,
     val acceptanceCriteria: String = "",
+    val acceptanceCheckpoints: List<String> = emptyList(),
+    val completedCheckpoints: List<String> = emptyList(),
     val attemptCount: Int = 1,
     val maxAttempts: Int = 3,
     val hopCount: Int = 0,
@@ -635,7 +637,9 @@ object ModelRouter {
             val item = fullToolsJson.optJSONObject(i) ?: continue
             val fn = item.optJSONObject("function") ?: continue
             val name = fn.optString("name", "").trim()
-            if (name in SUB_AGENT_ALLOWED_TOOLS || name.startsWith("mcp_")) {
+            if (name in SUB_AGENT_ALLOWED_TOOLS || name.startsWith("mcp_") ||
+                (name.startsWith("custom_") && name != "custom_tool_create" && name != "custom_tool_delete")
+            ) {
                 filtered.put(item)
             }
         }

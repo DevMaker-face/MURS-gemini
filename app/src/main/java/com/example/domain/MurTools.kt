@@ -154,6 +154,15 @@ class MurTools(
     var onCheckGithubUpdate: (suspend () -> String)? = null
     var storageEngine: com.example.capabilities.memory.StorageCompactionEngine? = null
     var onStorageCompacted: ((com.example.capabilities.memory.CompactionResult) -> Unit)? = null
+    var onSelfCareToolAction: (suspend (action: String, args: Map<String, JsonElement>) -> String)? = null
+    val customToolRegistry: com.example.capabilities.tools.CustomToolRegistry by lazy {
+        com.example.capabilities.tools.CustomToolRegistry(context.filesDir)
+    }
+    val repetitionTracker: com.example.capabilities.tools.TaskRepetitionTracker by lazy {
+        com.example.capabilities.tools.TaskRepetitionTracker(context.filesDir)
+    }
+    var stepRiskGuard: (suspend (String, Map<String, JsonElement>) -> Boolean)? = null
+    var onCustomToolsChanged: (() -> Unit)? = null
 
     /** Enjambre MUR-MUR (Fase 1): lo instala el ViewModel; ausente en modo headless puro. */
     var swarmHub: com.example.capabilities.swarm.SwarmController? = null
@@ -269,6 +278,7 @@ class MurTools(
         "github_update_check",
         "storage_status",
         "storage_compact",
+        "mur_settings",
         "model_health",
         "presentation_mode",
         "pc_install",
@@ -1048,6 +1058,45 @@ class MurTools(
             optionalParameters = listOf("mode"),
         ),
         FunctionDeclaration(
+            name = "mur_settings",
+            description = "Consulta o ajusta con lenguaje sencillo la comodidad, accesibilidad (Modo sencillo / Lectura fácil, tamaño de subtítulos, velocidad de voz) y consumo de batería/RAM de MUR, sin tocar jamás reglas de seguridad ni Sentinel.",
+            parameters = mapOf(
+                "action" to Schema.enumeration(
+                    values = listOf("status", "optimize_resources", "tune"),
+                    description = "status (leer estado), optimize_resources (aliviar batería y caché), tune (ajustar comodidad).",
+                ),
+                "power_profile" to Schema.enumeration(
+                    values = listOf("auto", "eco", "balanced", "active"),
+                    description = "Perfil de energía: auto, eco, balanced o active.",
+                ),
+                "accessible_mode" to Schema.boolean(description = "Activar/desactivar Modo sencillo / Lectura fácil."),
+                "autonomous_management" to Schema.boolean(description = "Activar/desactivar autogestión automática."),
+                "speech_speed" to Schema.double(description = "Velocidad de voz entre 0.75 y 1.15."),
+                "subtitle_size" to Schema.double(description = "Escala de subtítulos entre 0.90 y 1.45."),
+                "sensors_enabled" to Schema.boolean(description = "Activar o pausar sensores físicos."),
+                "background_presence" to Schema.boolean(description = "Activar o pausar presencia en 2º plano."),
+                "hologram_enabled" to Schema.boolean(description = "Activar o desactivar proyección holográfica."),
+                "voice_silent_mode" to Schema.boolean(description = "Activar o desactivar silencio del Enjambre."),
+                "camera_awareness" to Schema.boolean(description = "Activar o desactivar mirada periódica por cámara."),
+                "proactive_level" to Schema.enumeration(
+                    values = listOf("off", "low", "default", "high"),
+                    description = "Frecuencia de iniciativa en rutinas.",
+                ),
+                "quiet_hours_start" to Schema.string(description = "Inicio silencio nocturno HH:mm."),
+                "quiet_hours_end" to Schema.string(description = "Fin silencio nocturno HH:mm."),
+                "open_settings_guide" to Schema.enumeration(
+                    values = listOf("notifications", "app_permissions", "accessibility"),
+                    description = "Abrir pantalla del sistema para permisos cuando el usuario lo pide.",
+                ),
+            ),
+            optionalParameters = listOf(
+                "action", "power_profile", "accessible_mode", "autonomous_management",
+                "speech_speed", "subtitle_size", "sensors_enabled", "background_presence",
+                "hologram_enabled", "voice_silent_mode", "camera_awareness",
+                "proactive_level", "quiet_hours_start", "quiet_hours_end", "open_settings_guide",
+            ),
+        ),
+        FunctionDeclaration(
             name = "model_health",
             description = "Ejecuta un ping-pong rápido sobre los modelos configurados (Gemini y NVIDIA/OpenAI), actualiza las listas desde el proveedor y elimina modelos obsoletos (404/410).",
             parameters = mapOf(
@@ -1124,14 +1173,45 @@ class MurTools(
             ),
             optionalParameters = listOf("lens", "focus"),
         ),
+        FunctionDeclaration(
+            name = "custom_tool_create",
+            description = "Crea o actualiza una herramienta callable propia persistente (prefijo custom_*) para una tarea solicitada por la persona o para automatizar flujos repetitivos detectados.",
+            parameters = mapOf(
+                "name" to Schema.string(description = "Nombre corto en snake_case (se normaliza como custom_*)."),
+                "description" to Schema.string(description = "Qué hace la herramienta y cuándo invocarla."),
+                "kind" to Schema.enumeration(
+                    values = listOf("pipeline", "js_script", "web_extract"),
+                    description = "Tipo de ejecución: pipeline, js_script o web_extract.",
+                ),
+                "params_json" to Schema.string(description = "JSON array opcional con parámetros."),
+                "steps_json" to Schema.string(description = "Si kind=pipeline: JSON array de pasos [{tool, args}]."),
+                "script_code" to Schema.string(description = "Si kind=js_script: código JavaScript en sandbox."),
+                "url_template" to Schema.string(description = "Si kind=web_extract: URL https:// con {{param}}."),
+                "auto_created" to Schema.boolean(description = "true si se crea autónomamente por repetición."),
+                "source_pattern" to Schema.string(description = "Clave intentKey del patrón repetitivo detectado."),
+            ),
+            optionalParameters = listOf("params_json", "steps_json", "script_code", "url_template", "auto_created", "source_pattern"),
+        ),
+        FunctionDeclaration(
+            name = "custom_tool_list",
+            description = "Lista las herramientas personalizadas (custom_*) creadas por MUR o a pedido del usuario.",
+            parameters = emptyMap(),
+        ),
+        FunctionDeclaration(
+            name = "custom_tool_delete",
+            description = "Elimina una herramienta personalizada (custom_*).",
+            parameters = mapOf(
+                "name" to Schema.string(description = "Nombre de la herramienta custom_* a borrar."),
+            ),
+        ),
     )
 
     /**
-     * Declaraciones que ve el modelo: las tools propias de MUR más las tools
-     * descubiertas en los servidores MCP configurados (Fase 3.3).
+     * Declaraciones que ve el modelo: las tools propias de MUR más herramientas
+     * personalizadas dinámicas y tools MCP configuradas.
      */
     fun functionDeclarations(): List<FunctionDeclaration> =
-        baseFunctionDeclarations() + mcpDeclarations()
+        baseFunctionDeclarations() + customToolRegistry.toFunctionDeclarations() + mcpDeclarations()
 
     private fun mcpDeclarations(): List<FunctionDeclaration> =
         mcp?.tools?.value.orEmpty().map { info ->
@@ -1143,9 +1223,13 @@ class MurTools(
             )
         }
 
-    /** Esquemas de tools para la ruta OpenAI-compatible (propias + MCP). */
+    /** Esquemas de tools para la ruta OpenAI-compatible (propias + custom_* + MCP). */
     fun openAiToolsJson(): JSONArray =
         MurToolSchemas.toOpenAiToolsJson().apply {
+            val customJson = customToolRegistry.toOpenAiToolsJson()
+            for (i in 0 until customJson.length()) {
+                put(customJson.get(i))
+            }
             mcp?.tools?.value.orEmpty().forEach { info ->
                 val parameters = runCatching { JSONObject(info.inputSchemaJson) }
                     .getOrDefault(JSONObject().put("type", "object").put("properties", JSONObject()))
@@ -1178,7 +1262,12 @@ class MurTools(
             return JSONArray()
         }
         if (tier == com.example.capabilities.agent.TaskComplexityTier.FAST) {
-            return MurToolSchemas.toOpenAiToolsJson(allowedNames = fastToolSubsetNames(userText))
+            val base = MurToolSchemas.toOpenAiToolsJson(allowedNames = fastToolSubsetNames(userText))
+            val customJson = customToolRegistry.toOpenAiToolsJson()
+            for (i in 0 until customJson.length()) {
+                base.put(customJson.get(i))
+            }
+            return base
         }
         return openAiToolsJson()
     }
@@ -1338,6 +1427,11 @@ class MurTools(
             "github_update_check" -> "Compruebo en GitHub si hay una nueva versión de MUR."
             "storage_status" -> "Reviso cuánto almacenamiento ocupo y cuánto espacio libre hay."
             "storage_compact" -> "Compacto y resumo datos antiguos para liberar espacio."
+            "mur_settings" -> when (s("action")) {
+                "optimize_resources" -> "Optimizo batería, memoria y caché del teléfono."
+                "tune" -> "Ajusto la comodidad de lectura, voz y recursos."
+                else -> "Reviso cómo está el teléfono y tu configuración."
+            }
             "swarm_peer_action" -> when (s("action")) {
                 "approve" -> "Apruebo a un MUR cercano en mi Enjambre."
                 "revoke" -> "Reviso la confianza de un MUR cercano."
@@ -1368,7 +1462,14 @@ class MurTools(
                 else -> "Reviso mis MUR bloqueados."
             }
             "model_health" -> "Verifico con ping-pong qué modelos están vivos y limpio los obsoletos."
-            else -> ""
+            "custom_tool_create" -> "Diseño la nueva herramienta personalizada ${s("name").ifBlank { "" }}."
+            "custom_tool_list" -> "Reviso el catálogo de herramientas creadas."
+            "custom_tool_delete" -> "Elimino la herramienta personalizada ${s("name")}."
+            else -> if (name.startsWith("custom_")) {
+                "Ejecuto la herramienta personalizada $name."
+            } else {
+                ""
+            }
         }
     }
 
@@ -1582,7 +1683,7 @@ class MurTools(
             "notifications_reply" -> {
                 val target = str("target")
                 val msg = str("message")
-                val item = NotificationBridgeRepository.findNotification(target)
+                val item = NotificationBridgeRepository.findNotification(target, preferReplyable = true)
                 NotificationBridgeRepository.sendRemoteInputReply(context, target, msg).fold(
                     onSuccess = { ok ->
                         if (item != null) {
@@ -1997,10 +2098,221 @@ class MurTools(
                 onStorageCompacted?.invoke(res)
                 res.summaryText
             }
+            "mur_settings" -> executeMurSettingsTool(str("action").ifBlank { "status" }, args)
             "model_health" -> runModelHealthReport(bool("force_sync") ?: true)
+            "custom_tool_create" -> executeCustomToolCreate(args)
+            "custom_tool_list" -> {
+                val list = customToolRegistry.list()
+                if (list.isEmpty()) {
+                    "No hay herramientas personalizadas creadas todavía."
+                } else {
+                    "Herramientas personalizadas disponibles (${list.size}):\n" +
+                        list.joinToString("\n") { spec ->
+                            val tag = if (spec.autoCreated) "autocreada" else "a pedido"
+                            "- ${spec.name} [$tag · ${spec.kind.name} · ${spec.usageCount}x]: ${spec.description}"
+                        }
+                }
+            }
+            "custom_tool_delete" -> {
+                val target = str("name")
+                if (target.isBlank()) {
+                    "[error] Indica el nombre de la herramienta custom_* a borrar."
+                } else if (customToolRegistry.delete(target)) {
+                    onCustomToolsChanged?.invoke()
+                    "Herramienta \"$target\" eliminada."
+                } else {
+                    "No encontré la herramienta \"$target\"."
+                }
+            }
 
-            else -> "No tengo esa herramienta ($name)."
+            else -> if (name.startsWith("custom_")) {
+                executeCustomToolCall(name, args)
+            } else {
+                "No tengo esa herramienta ($name)."
+            }
         }
+    }
+
+    private fun executeCustomToolCreate(args: Map<String, JsonElement>): String {
+        if (activeTurnOrigin != com.example.capabilities.agent.TurnOrigin.USER) {
+            return "[error] Seguridad MUR: solo las peticiones del usuario o su autogestión directa pueden crear herramientas."
+        }
+        val str = { k: String -> (args[k] as? JsonPrimitive)?.content?.trim().orEmpty() }
+        val bool = { k: String -> (args[k] as? JsonPrimitive)?.booleanOrNull }
+        val name = str("name")
+        val description = str("description")
+        val kindRaw = str("kind").ifBlank { "pipeline" }.uppercase()
+        val kind = runCatching {
+            com.example.capabilities.tools.CustomToolKind.valueOf(kindRaw)
+        }.getOrDefault(com.example.capabilities.tools.CustomToolKind.PIPELINE)
+
+        val paramsJsonRaw = str("params_json")
+        val params = if (paramsJsonRaw.isNotBlank()) {
+            runCatching {
+                val arr = JSONArray(paramsJsonRaw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val pName = obj.optString("name").trim()
+                        if (pName.isNotBlank()) {
+                            add(
+                                com.example.capabilities.tools.CustomToolParam(
+                                    name = pName,
+                                    type = obj.optString("type", "string"),
+                                    description = obj.optString("description", pName),
+                                    required = obj.optBoolean("required", false),
+                                ),
+                            )
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val stepsJsonRaw = str("steps_json")
+        val steps = if (stepsJsonRaw.isNotBlank()) {
+            runCatching {
+                val arr = JSONArray(stepsJsonRaw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val tName = obj.optString("tool").trim()
+                        val aObj = obj.optJSONObject("args")?.toString() ?: obj.optString("argsJson", "{}")
+                        if (tName.isNotBlank()) {
+                            add(com.example.capabilities.tools.CustomToolStep(tool = tName, argsJson = aObj))
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val spec = com.example.capabilities.tools.CustomToolSpec(
+            name = name,
+            description = description,
+            kind = kind,
+            params = params,
+            pipelineSteps = steps,
+            scriptCode = str("script_code"),
+            extractUrlTemplate = str("url_template"),
+            autoCreated = bool("auto_created") ?: false,
+            sourcePattern = str("source_pattern"),
+        )
+        return customToolRegistry.createOrUpdate(spec).fold(
+            onSuccess = { saved ->
+                if (saved.sourcePattern.isNotBlank()) {
+                    repetitionTracker.markToolCreated(saved.sourcePattern, saved.name)
+                }
+                onCustomToolsChanged?.invoke()
+                val originTag = if (saved.autoCreated) "autónoma por repetición" else "a pedido"
+                "Herramienta ${saved.name} ($originTag · ${saved.kind.name}) creada y lista para usar en este y próximos turnos."
+            },
+            onFailure = { err -> "[error] No se pudo crear la herramienta: ${err.message}" },
+        )
+    }
+
+    private suspend fun executeCustomToolCall(name: String, args: Map<String, JsonElement>): String {
+        val spec = customToolRegistry.find(name)
+            ?: return "[error] La herramienta personalizada $name no existe."
+        val guardFn = stepRiskGuard ?: { toolName, stepArgs ->
+            com.example.capabilities.guard.RiskGate.assess(toolName, stepArgs) !=
+                com.example.capabilities.guard.RiskLevel.SENSITIVE
+        }
+        val output = com.example.capabilities.tools.CustomToolExecutor.execute(
+            spec = spec,
+            callArgs = args,
+            workspace = pc.workspace,
+            stepRiskGuard = guardFn,
+            stepExecutor = { innerTool, innerArgs -> execute(innerTool, innerArgs) },
+            webFetch = { targetUrl -> fetchWebPage(targetUrl) },
+        )
+        if (!output.startsWith("[error]", ignoreCase = true)) {
+            customToolRegistry.recordUsage(spec.name)
+            onCustomToolsChanged?.invoke()
+        }
+        return output
+    }
+
+    private suspend fun executeMurSettingsTool(action: String, args: Map<String, JsonElement>): String {
+        if (activeTurnOrigin != com.example.capabilities.agent.TurnOrigin.USER) {
+            return "[error] Seguridad MUR: solo la persona dueña del dispositivo puede consultar o modificar los ajustes."
+        }
+        val cb = onSelfCareToolAction
+        if (cb != null) {
+            return cb(action.lowercase(), args)
+        }
+        val cleanAction = action.trim().lowercase()
+        val devState = com.example.capabilities.config.DeviceResourceProbe.sample(context)
+        if (cleanAction == "optimize_resources") {
+            val engine = storageEngine ?: com.example.capabilities.memory.StorageCompactionEngine(
+                filesDir = context.filesDir,
+                cacheDir = context.cacheDir,
+                store = store,
+                context = context,
+            )
+            val compacted = withContext(Dispatchers.IO) {
+                engine.compact(
+                    mode = com.example.capabilities.memory.CompactionMode.SAFE_PRUNE,
+                    mailbox = orchestrator?.mailbox,
+                )
+            }
+            murConfig.update { cur ->
+                com.example.capabilities.config.MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    autonomousManagement = true,
+                    powerProfile = if (devState.isLowBatteryUnplugged || devState.isLowMemory) "eco" else cur.powerProfile,
+                )
+            }
+            return "Optimicé el uso del teléfono para cuidar batería y memoria. ${compacted.summaryText}"
+        }
+        if (cleanAction == "tune") {
+            fun d(k: String): Float? = (args[k] as? JsonPrimitive)?.content?.toFloatOrNull()
+            fun b(k: String): Boolean? = (args[k] as? JsonPrimitive)?.booleanOrNull
+            fun s(k: String): String? = (args[k] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+            val updated = murConfig.update { cur ->
+                com.example.capabilities.config.MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    autonomousManagement = b("autonomous_management"),
+                    accessibleCareMode = b("accessible_mode"),
+                    powerProfile = s("power_profile"),
+                    speechSpeedScale = d("speech_speed"),
+                    subtitleSizeScale = d("subtitle_size"),
+                    sensorsEnabled = b("sensors_enabled"),
+                    backgroundPresenceEnabled = b("background_presence"),
+                    hologramEnabled = b("hologram_enabled"),
+                    voiceSilentMode = b("voice_silent_mode"),
+                    quietHoursStart = s("quiet_hours_start"),
+                    quietHoursEnd = s("quiet_hours_end"),
+                    proactiveLevel = s("proactive_level"),
+                    cameraAwarenessEnabled = null, // en modo sin UI no activa cámara
+                )
+            }.let { murConfig.current() }
+            val policy = com.example.capabilities.config.ResourcePolicyEngine.computePolicy(
+                configuredProfile = com.example.capabilities.config.PowerProfile.fromId(updated.powerProfile),
+                deviceState = devState,
+                appInForeground = !headless,
+                stageOccluded = headless,
+                isAnimatingActive = false,
+            )
+            return "Listo, dejé tus ajustes guardados: perfil ${policy.resolvedProfile.labelEs}, " +
+                "Lectura fácil ${if (updated.accessibleCareMode) "activada" else "desactivada"}, " +
+                "autogestión ${if (updated.autonomousManagementEnabled) "activa" else "manual"}."
+        }
+        val cfg = murConfig.current()
+        val policy = com.example.capabilities.config.ResourcePolicyEngine.computePolicy(
+            configuredProfile = com.example.capabilities.config.PowerProfile.fromId(cfg.powerProfile),
+            deviceState = devState,
+            appInForeground = !headless,
+            stageOccluded = headless,
+            isAnimatingActive = false,
+        )
+        return "Estado actual: batería ${devState.batteryPct}%, memoria libre ${devState.availRamMb} MB, " +
+            "perfil ${policy.resolvedProfile.labelEs} (${policy.reasonEs}), " +
+            "Lectura fácil ${if (cfg.accessibleCareMode) "activada" else "estándar"}, " +
+            "autogestión ${if (cfg.autonomousManagementEnabled) "activa" else "manual"}."
     }
 
     /** Estado de las máquinas Linux para el cerebro (sin credenciales). */
@@ -3276,15 +3588,26 @@ class MurTools(
                 ) {
                     addAll(listOf("video_play", "video_control"))
                 }
+                val mentionsActiveSender = NotificationBridgeRepository.notifications.value.any { n ->
+                    val s = n.sender.trim().lowercase()
+                    val conv = n.conversationTitle.trim().lowercase()
+                    (s.length >= 3 && s in lower) || (conv.length >= 3 && conv in lower)
+                }
                 val hasMessagingHint =
-                    listOf(
-                        "notific", "whatsapp", "whats", "telegram", "signal", "discord",
-                        "instagram", "messenger", "facebook", "tiktok", "twitter", "youtube",
-                        "comentario", "linkedin", "threads", "bluesky", "reddit", "slack",
-                        "teams", "sms", "outlook", "mensaje", "inbox", "responde", "responder",
-                        "contesta", "contestar", "chat", "bandeja",
-                    ).any { it in lower } ||
-                        Regex("\\b(en x|de x|dm|dms|wa|tg|tt|yt|ig|fb)\\b").containsMatchIn(lower)
+                    mentionsActiveSender ||
+                        listOf(
+                            "notific", "whatsapp", "whats", "wsp", "wpp", "wasap", "wasapp",
+                            "guasap", "guasa", "whatsap", "whatssap", "telegram", "signal",
+                            "discord", "instagram", "messenger", "facebook", "tiktok", "twitter",
+                            "youtube", "comentario", "linkedin", "threads", "bluesky", "reddit",
+                            "slack", "teams", "sms", "outlook", "mensaje", "inbox", "responde",
+                            "responder", "contesta", "contestar", "dile", "diles", "mandale",
+                            "mándale", "manda ", "enviale", "envíale", "envia ", "escribele",
+                            "escríbele", "ponle", "avisale", "avísale", "chat", "bandeja",
+                            "me escribio", "me escribió", "me dijo", "quien me", "quién me",
+                            "ultimo mensaje", "último mensaje", "tengo mensaje", "hay mensaje",
+                        ).any { it in lower } ||
+                        Regex("\\b(en x|a x|de x|por x|dm|dms|wa|tg|tt|yt|ig|fb)\\b").containsMatchIn(lower)
                 if (hasMessagingHint) {
                     addAll(listOf("notifications_list", "notifications_reply", "notifications_action"))
                 }
@@ -3315,6 +3638,23 @@ class MurTools(
                     "resum" in lower || "optimiz" in lower || "peso" in lower || "storage" in lower
                 ) {
                     addAll(listOf("storage_status", "storage_compact"))
+                }
+                if (listOf(
+                        "ajust", "configur", "bater", "recurs", "ahorr", "consumo", "calient",
+                        "lento", "lenta", "traba", "ram", "rendimiento", "subt", "letra",
+                        "pequeñ", "grande", "despacio", "rápid", "rapid", "fácil", "facil",
+                        "sencill", "ayuda", "autogest", "accesib", "silencio", "no molest",
+                        "mayor", "abuel", "optimiz", "voz",
+                    ).any { it in lower }
+                ) {
+                    add("mur_settings")
+                }
+                if (listOf(
+                        "herramienta", "automatiz", "repetit", "atajo", "macro", "workflow", "tool",
+                        "custom_", "crea herramienta", "elimina herramienta", "listar herramientas",
+                    ).any { it in lower }
+                ) {
+                    addAll(listOf("custom_tool_create", "custom_tool_list", "custom_tool_delete"))
                 }
             }
         }

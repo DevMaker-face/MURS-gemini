@@ -315,6 +315,14 @@ class SwarmHub(
     private val dialogueStartPending = ConcurrentHashMap.newKeySet<String>()
     @Volatile
     private var dialogueTurnActive: Boolean = false
+    @Volatile
+    private var lowPowerMode: Boolean = false
+
+    fun setLowPowerMode(lowPower: Boolean) {
+        if (lowPowerMode == lowPower) return
+        lowPowerMode = lowPower
+        runCatching { bluetoothTransport.setLowPowerMode(lowPower) }
+    }
 
     private val bluetoothTransport by lazy {
         SwarmBluetoothTransport(
@@ -701,7 +709,7 @@ class SwarmHub(
         dialogueTickerJob?.cancel()
         dialogueTickerJob = scope.launch(Dispatchers.IO) {
             while (currentCoroutineContext().isActive) {
-                delay(15_000L)
+                delay(if (lowPowerMode) 30_000L else 15_000L)
                 runCatching {
                     dialogue.tick().forEach { paused ->
                         addAlert(
@@ -927,7 +935,12 @@ class SwarmHub(
         // si una conexión se pierde aunque no llegue un nuevo onServiceFound.
         discoveryJobs += scope.launch(Dispatchers.IO) {
             while (currentCoroutineContext().isActive) {
-                delay(7_000L)
+                val intervalMs = when {
+                    lowPowerMode -> 60_000L
+                    online.value.isNotEmpty() -> 25_000L
+                    else -> 12_000L
+                }
+                delay(intervalMs)
                 val snapshot = discoveredServices.values.toList()
                 snapshot.forEach { info ->
                     val pid = attributeText(info, "pid")
@@ -1032,7 +1045,12 @@ class SwarmHub(
                         socket.send(DatagramPacket(payload, payload.size, address, SWARM_UDP_PORT))
                     }
                 }
-                delay(3_000L)
+                val udpDelayMs = when {
+                    lowPowerMode -> 45_000L
+                    online.value.isNotEmpty() -> 15_000L
+                    else -> 5_000L
+                }
+                delay(udpDelayMs)
             }
         }
     }

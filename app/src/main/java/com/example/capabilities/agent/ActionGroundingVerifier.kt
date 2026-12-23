@@ -45,7 +45,10 @@ object ActionGroundingVerifier {
         "pc", "archivo", "programa", "codigo", "python", "node", "script", "compila", "ejecuta", "corre",
         "ssh", "linux", "termux", "agente", "cluster", "buzon", "reporta",
         "avatar", "cuerpo", "pose", "diagnost", "correo", "gmail", "video", "youtube",
-        "notific", "whatsapp", "mapa", "calendario", "alarma", "temporizador", "llama",
+        "notific", "whatsapp", "whats", "wsp", "wpp", "wasap", "guasap", "telegram", "signal",
+        "discord", "instagram", "messenger", "facebook", "tiktok", "twitter", "threads",
+        "bluesky", "reddit", "slack", "teams", "sms", "outlook", "mensaje", "chat", "inbox",
+        "comentario", "mapa", "calendario", "alarma", "temporizador", "llama",
         "brillo", "volumen", "linterna", "ubicacion", "gps", "lugar",
         "moneda", "donde estoy", "sueno", "consolida", "modelo",
         "presenta", "proyecta", "pantalla", "toca", "instala", "manos",
@@ -53,9 +56,11 @@ object ActionGroundingVerifier {
         "que ves", "ves ", "mira", "mirame", "camara", "quien soy", "quien esta", "entorno",
         // Verbos de mandato/acción comunes en español
         "crea ", "crear ", "escribe", "redacta", "genera ", "haz ", "hacer ", "modifica", "edita",
-        "actualiza", "cambia ", "borra", "elimina", "descarga", "envia ", "manda ", "responde",
-        "contesta", "revisa", "comprueba", "verifica", "evalua", "lanza", "delega", "cancela",
-        "pausa ", "reproduce", "pon ", "ponga", "ponme", "musica", "cancion", "lofi", "lofy", "dime ", "muestrame", "ensename", "calcula", "analiza",
+        "actualiza", "cambia ", "borra", "elimina", "descarga", "envia", "manda", "responde",
+        "contesta", "dile", "diles", "ponle", "avisale", "escribio", "me dijo", "quien me",
+        "ultimo mensaje", "tengo mensaje", "hay mensaje", "revisa", "comprueba", "verifica", "evalua",
+        "lanza", "delega", "cancela", "pausa ", "reproduce", "pon ", "ponga", "ponme",
+        "musica", "cancion", "lofi", "lofy", "dime ", "muestrame", "ensename", "calcula", "analiza",
         "captura", "activa", "desactiva", "enciende", "apaga",
     )
 
@@ -101,10 +106,14 @@ object ActionGroundingVerifier {
      * Determina si un texto de entrada probablemente requiere acceso a herramientas
      * (evita podar el catálogo de tools y dejar al modelo ciego).
      */
+    private val SHORT_MESSAGING_CUE_REGEX = Regex(
+        "\\b(en x|a x|de x|por x|dm|dms|wa|tg|tt|yt|ig|fb)\\b",
+    )
+
     fun looksLikeActionRequest(text: String): Boolean {
         val norm = normalize(text)
         if (norm.isBlank()) return false
-        return ACTION_REQUEST_CUES.any { it in norm }
+        return ACTION_REQUEST_CUES.any { it in norm } || SHORT_MESSAGING_CUE_REGEX.containsMatchIn(norm)
     }
 
     /** Detecta si la respuesta afirma haber iniciado reproducción de video o música. */

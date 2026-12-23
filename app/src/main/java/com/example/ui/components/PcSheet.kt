@@ -525,6 +525,34 @@ fun PcSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (agent.acceptanceCheckpoints.isNotEmpty()) {
+                                val completedCount = agent.completedCheckpoints.size
+                                val totalCount = agent.acceptanceCheckpoints.size
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Aqua.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, Aqua.copy(alpha = 0.25f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                        Text(
+                                            text = "Hitos de aceptación ($completedCount/$totalCount):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Aqua,
+                                        )
+                                        agent.acceptanceCheckpoints.take(3).forEach { cp ->
+                                            val isDone = cp in agent.completedCheckpoints
+                                            Text(
+                                                text = "${if (isDone) "✓" else "○"} $cp",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isDone) Aqua else Muted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (agent.status.isLive) {
                                     androidx.compose.material3.OutlinedButton(

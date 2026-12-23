@@ -6,7 +6,7 @@
 
 **Compañero digital 3D con voz, memoria viva, herramientas reales y Enjambre cifrado MUR↔MUR.**
 
-![Versión](https://img.shields.io/badge/versi%C3%B3n-v1.3.0-7CC9C1?style=flat-square&labelColor=0B161A)
+![Versión](https://img.shields.io/badge/versi%C3%B3n-v1.5.0-7CC9C1?style=flat-square&labelColor=0B161A)
 ![Android](https://img.shields.io/badge/Android-API%2026%2B-D99A6C?style=flat-square&labelColor=0B161A)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.2-7CC9C1?style=flat-square&labelColor=0B161A)
 ![Jetpack Compose](https://img.shields.io/badge/Jetpack%20Compose-Material%203-D99A6C?style=flat-square&labelColor=0B161A)
@@ -41,7 +41,7 @@ La mayoría de los asistentes de IA son una pantalla de texto fría que olvida q
   <tr>
     <td align="center" width="33%">
       <img src="docs/images/mur-studio-panel.png" alt="Panel Estudio real de MUR" width="100%" /><br/>
-      <sub><b>Estudio · v1.3.0</b><br/>Encuadre (Rostro / Medio / Completo), zoom, avatar GLB/VRM, emoción, voz y Modo TV.</sub>
+      <sub><b>Estudio · v1.5.0</b><br/>Encuadre (Rostro / Medio / Completo), zoom, avatar GLB/VRM, emoción, voz, Autogestión, Lectura fácil y Modo TV.</sub>
     </td>
     <td align="center" width="33%">
       <img src="docs/images/mur-apps-hub.png" alt="Panel Apps real de MUR" width="100%" /><br/>
@@ -79,7 +79,7 @@ La mayoría de los asistentes de IA son una pantalla de texto fría que olvida q
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/mur-identity-updates.png" alt="Ficha de MUR y comprobador real de actualizaciones en GitHub" width="80%" /><br/>
-      <sub><b>Actualizaciones desde GitHub</b><br/>Muestra la versión instalada (<code>v1.3.0</code>, build <code>4</code>), novedades de la última release, descarga directa del APK y repositorio configurable.</sub>
+      <sub><b>Actualizaciones desde GitHub</b><br/>Muestra la versión instalada (<code>v1.5.0</code>, build <code>6</code>), novedades de la última release, descarga directa del APK y repositorio configurable.</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/mur-sentinel-approval.png" alt="Tarjeta real de permiso requerido de Sentinel" width="95%" /><br/>
@@ -100,7 +100,8 @@ La mayoría de los asistentes de IA son una pantalla de texto fría que olvida q
 | **Enjambre MUR↔MUR** | Transporte por **WiFi/LAN** (mDNS + UDP), **Bluetooth** (BLE + L2CAP/RFCOMM) y **remoto** (**Firebase con Google Sign-In**, **MQTT TLS** o **HTTPS Relay**). Cifrado **AES-256-GCM**, código de verificación de 6 dígitos, tarjetas `mur-card://v1/…`, canales grupales, bloqueo local y **buzón filtrable** (*Todos*, *Mensajes*, *Tablón*, *Networking*). |
 | **Networking y Tablón público** | Separa los nodos MUR de los contactos humanos reales. Permite publicar búsquedas de trabajo o servicios en el **Tablón público del círculo**, recibir coincidencias y **pedir contacto directo** con autorización explícita de ambas personas. |
 | **Documentos compartidos** | Recibe archivos y documentos compartidos desde otras apps en segundo plano sin colgar la interfaz y en modo **`singleTask`** para evitar instancias duplicadas de MUR. |
-| **Actualizaciones desde GitHub** | Comprobación automática o manual de releases en GitHub desde `Apps` → `MUR` (con versión semántica visible `v1.3.0` y build `4`), aviso en `Apps`, notas de versión y acceso directo al APK. |
+| **Autogestión y Lectura fácil** | Optimización automática de CPU/GPU, sensores (`SENSOR_DELAY_NORMAL` con throttling), WebView en pausa, Enjambre de bajo consumo y bloqueos condicionales según batería, RAM y temperatura. Incluye perfiles (*Auto / Ahorro / Equilibrado / Máximo*), **Modo sencillo (Lectura fácil)** para principiantes y adultos mayores (subtítulos grandes, voz pausada y guías claras de un toque) y herramienta `mur_settings` respetando Sentinel. |
+| **Actualizaciones desde GitHub** | Comprobación automática o manual de releases en GitHub desde `Apps` → `MUR` (con versión semántica visible `v1.5.0` y build `6`), aviso en `Apps`, notas de versión y acceso directo al APK. |
 | **Navegador en vivo** | WebView integrado en el estudio; ante contraseñas, CAPTCHA o verificación en 2 pasos te cede el control con **TU TURNO**. |
 | **Puente de notificaciones** | Compatible con WhatsApp, Telegram, X, TikTok, YouTube, Instagram, Threads, Messenger, Discord, Signal, Snapchat, LinkedIn, Slack, Teams, Reddit, Bluesky, SMS, Gmail, Outlook y cualquier app que exponga `RemoteInput` (incluyendo `WearableExtender`); incluye filtros `messaging` / `replyable`, reglas por remitente y respaldo a abrir la app si no hay respuesta directa. |
 | **PC de MUR y Holograma** | Sandbox para scripts (**JavaScript** con Rhino y **shell** `.sh`), generación de **Word (`.docx`)** y **PDF**, SSH hacia **Termux** o servidores Linux propios y vista **Holo**. |
@@ -150,7 +151,7 @@ Sigue estos pasos en orden la primera vez; no necesitas conocimientos técnicos.
 1. Ve a **`Apps` → `MUR`**.
 2. Completa **Nombre**, **Nacimiento (`aaaa-mm-dd`)** y descripción en **Su ficha personal**, luego pulsa **Guardar ficha**.
 3. *(Opcional)* Configura su **cuenta de Google** con contraseña de aplicación (con verificación en 2 pasos).
-4. En **Actualizaciones en GitHub**, verifica tu versión actual (`v1.3.0`) y pulsa comprobar cuando quieras revisar nuevas releases.
+4. En **Actualizaciones en GitHub**, verifica tu versión actual (`v1.5.0`) y pulsa comprobar cuando quieras revisar nuevas releases.
 
 ### 4. Elegir el cerebro (IA) y personalizar el estudio
 1. En **`Modelo`**, elige **Gemini**, **Otro API** (OpenAI-compatible) o **Local**, y mantén **Seguridad de acciones** en **`Equilibrado`**.
@@ -234,7 +235,7 @@ app/src/main/java/com/example/
 ### Requisitos y comandos
 
 - **JDK 21** y Android SDK (`compileSdk 36`, `minSdk 26`, `targetSdk 36`, `build-tools 36.0.0`).
-- Versión actual: `versionName = "1.3.0"` · `versionCode = 4` (mostrada como `V 1.3.0`).
+- Versión actual: `versionName = "1.5.0"` · `versionCode = 6` (mostrada como `V 1.5.0`).
 - **Regla de versionado (`V X.Y.Z`):**
   - **`+1.0.0` (Mayor):** implementación mayor o cambio de funcionamiento base.
   - **`+0.1.0` (Menor):** nueva implementación o mejora en funciones avanzadas.

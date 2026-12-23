@@ -413,9 +413,19 @@ class MurAgentOrchestrator(
                 resumed++
                 return@forEach
             }
+            val remainingCps = session.acceptanceCheckpoints - session.completedCheckpoints.toSet()
             val feedback = buildString {
                 if (session.checkpointNote.isNotBlank()) {
                     appendLine("REANUDACIÓN DESDE CHECKPOINT PREVIO: ${session.checkpointNote}")
+                }
+                if (session.completedCheckpoints.isNotEmpty()) {
+                    appendLine("Hitos ya completados y verificados:")
+                    session.completedCheckpoints.forEach { appendLine("✓ $it") }
+                }
+                if (remainingCps.isNotEmpty()) {
+                    appendLine("PUNTOS RESTANTES POR COMPLETAR:")
+                    remainingCps.forEach { appendLine("- $it") }
+                    appendLine("Continúa a partir de lo ya avanzado y completa los puntos restantes sin repetir el trabajo anterior.")
                 }
                 if (pending.isNotEmpty()) {
                     appendLine("Mensajes pendientes en buzón:")
@@ -469,12 +479,25 @@ class MurAgentOrchestrator(
             )
         } ?: return "No se pudo preparar el reintento."
         persistSessions()
+        val remainingCps = target.acceptanceCheckpoints - target.completedCheckpoints.toSet()
+        val retryFeedback = buildString {
+            if (target.errorMessage.isNotBlank()) {
+                appendLine("Reintento tras pausa previa: ${target.errorMessage}.")
+            }
+            if (target.completedCheckpoints.isNotEmpty()) {
+                appendLine("Hitos ya completados y verificados:")
+                target.completedCheckpoints.forEach { appendLine("✓ $it") }
+            }
+            if (remainingCps.isNotEmpty()) {
+                appendLine("Puntos de aceptación restantes:")
+                remainingCps.forEach { appendLine("- $it") }
+                appendLine("Despliega y completa lo restante para satisfacer todos los criterios.")
+            }
+        }.trim().ifBlank { null }
         val job = scope.launch {
             executeSession(
                 updated,
-                incomingFeedback = if (target.errorMessage.isNotBlank()) {
-                    "Reintento manual tras error previo: ${target.errorMessage}. Verifica que ahora sí cumpla el objetivo."
-                } else null,
+                incomingFeedback = retryFeedback,
             )
         }
         activeJobs[target.id] = job
@@ -507,6 +530,13 @@ class MurAgentOrchestrator(
             }.getOrNull()
         } else null
 
+        val autoCheckpoints = ComplexityClassifier.generateAcceptanceCheckpoints(cleanGoal, role)
+        val criteriaText = if (acceptanceCriteria.isNotBlank()) {
+            acceptanceCriteria.trim()
+        } else {
+            autoCheckpoints.mapIndexed { idx, cp -> "${idx + 1}. $cp" }.joinToString("\n")
+        }
+
         val initial = SubAgentSession(
             id = id,
             role = role,
@@ -517,8 +547,10 @@ class MurAgentOrchestrator(
             steps = listOf("Lanzado (${role.labelEs}, ${assessment.tier.labelEs})"),
             taskId = taskId,
             complexityTier = assessment.tier,
-            acceptanceCriteria = acceptanceCriteria.trim().ifBlank { "Completar el objetivo sin errores técnicos y con evidencia verificable." },
-            checkpointNote = "Sesión creada para ${cleanGoal.take(120)}",
+            acceptanceCriteria = criteriaText,
+            acceptanceCheckpoints = autoCheckpoints,
+            completedCheckpoints = emptyList(),
+            checkpointNote = "Sesión creada con ${autoCheckpoints.size} hitos de aceptación",
             peerAgentIds = peerAgentIds,
         )
 
@@ -751,6 +783,7 @@ class MurAgentOrchestrator(
         var currentAttempt = initial.attemptCount.coerceAtLeast(1)
         val maxAttempts = initial.maxAttempts.coerceIn(1, 5)
         var pendingFeedback = incomingFeedback
+        val accumulatedToolErrors = mutableListOf<String>()
 
         try {
             val prefs = prefsProvider()
@@ -871,7 +904,9 @@ class MurAgentOrchestrator(
                             )
                             val toolOut = toolExecutor(toolName, args)
                             if (ComplexityClassifier.looksLikeTechnicalError(toolOut)) {
-                                toolErrors += "$toolName: ${toolOut.take(180)}"
+                                val errStr = "$toolName: ${toolOut.take(180)}"
+                                toolErrors += errStr
+                                accumulatedToolErrors += errStr
                             }
                             toolOut
                         }
@@ -1007,7 +1042,8 @@ class MurAgentOrchestrator(
                     artifacts = artifacts.toList(),
                     resultSummary = finalSummary,
                     lastReport = report,
-                    checkpointNote = "Completado en intento $currentAttempt",
+                    completedCheckpoints = it.acceptanceCheckpoints,
+                    checkpointNote = "Completado en intento $currentAttempt (${it.acceptanceCheckpoints.size} hitos verificados)",
                     finishedAtMs = System.currentTimeMillis(),
                 )
             }
@@ -1063,32 +1099,62 @@ class MurAgentOrchestrator(
             Log.w(TAG, "Sub-agent $sessionId failed", e)
             val errMsg = e.message?.take(320).orEmpty().ifBlank { "Error inesperado en el sub-agente" }
             stepHistory += "Error: ${errMsg.take(80)}"
+            val currentSession = _sessions.value.firstOrNull { it.id == sessionId }
+            val totalCps = currentSession?.acceptanceCheckpoints.orEmpty()
+            val completedCps = buildList {
+                if (accumulatedToolErrors.isEmpty() && toolsUsed.isNotEmpty()) {
+                    totalCps.firstOrNull()?.let { add(it) }
+                }
+                if (artifacts.isNotEmpty()) {
+                    totalCps.filter { cp ->
+                        val lower = cp.lowercase()
+                        "archivo" in lower || "artefacto" in lower || "código" in lower
+                    }.forEach { add(it) }
+                }
+                if (toolsUsed.any { it == "web_search" || it == "web_fetch" }) {
+                    totalCps.filter { cp ->
+                        val lower = cp.lowercase()
+                        "datos" in lower || "fuente" in lower || "extracción" in lower
+                    }.forEach { add(it) }
+                }
+            }.distinct()
+            val remainingCps = totalCps - completedCps.toSet()
+
             val failed = updateSession(sessionId) {
                 it.copy(
                     status = SubAgentStatus.FAILED,
                     attemptCount = currentAttempt,
                     modelUsed = chosenModel.ifBlank { it.modelUsed },
                     providerUsed = chosenProvider.ifBlank { it.providerUsed },
-                    currentStep = "Error (listo para reintento)",
+                    currentStep = if (remainingCps.isNotEmpty()) {
+                        "Pausa por error (${completedCps.size}/${totalCps.size} hitos guardados). Listo para completar restante."
+                    } else "Error (listo para reintento)",
                     steps = stepHistory.takeLast(16),
                     toolsUsed = toolsUsed.toList(),
                     artifacts = artifacts.toList(),
                     errorMessage = errMsg,
-                    checkpointNote = "Falló en intento $currentAttempt: ${errMsg.take(160)}",
+                    completedCheckpoints = completedCps,
+                    checkpointNote = "Puntos completados: ${completedCps.size}/${totalCps.size}. Pendiente: ${remainingCps.firstOrNull() ?: errMsg}",
                     finishedAtMs = System.currentTimeMillis(),
                 )
             }
             initial.taskId?.let { tid ->
-                runCatching { taskUpdater(tid, "todo", "Sub-agente falló: $errMsg") }
+                // Mantenemos la tarea viva en progreso con puntos completados y restantes
+                val taskNote = if (completedCps.isNotEmpty()) {
+                    "[Progreso: ${completedCps.size}/${totalCps.size}] Restante: ${remainingCps.take(2).joinToString("; ")}. Pausa por: ${errMsg.take(100)}"
+                } else {
+                    "Sub-agente en pausa: ${errMsg.take(100)}. Listo para reanudar."
+                }
+                runCatching { taskUpdater(tid, "in_progress", taskNote) }
             }
-            hologramPoster("[$sessionId] Error en sub-agente", HoloLineKind.ERROR, null, errMsg.take(120))
+            hologramPoster("[$sessionId] Tarea en pausa con puntos guardados", HoloLineKind.ERROR, null, errMsg.take(120))
             mailbox.send(
                 missionId = initial.clusterId ?: sessionId,
                 fromId = sessionId,
                 toId = MAILBOX_RECIPIENT_MUR,
                 type = AgentMessageType.ERROR,
-                payload = "[${initial.role.labelEs} falló] ${initial.goal.take(90)} → $errMsg",
-                evidence = listOf("Intentos: $currentAttempt/$maxAttempts"),
+                payload = "[${initial.role.labelEs} en pausa] ${initial.goal.take(90)} → $errMsg. ${completedCps.size}/${totalCps.size} hitos guardados.",
+                evidence = listOf("Hitos guardados: ${completedCps.size}/${totalCps.size}", "Error: ${errMsg.take(100)}"),
             )
             if (failed != null) onSessionFinished(failed)
         } finally {

@@ -198,6 +198,7 @@ class SpeechController(
         onStart: () -> Unit,
         onRange: (Int, Int) -> Unit,
         onDone: () -> Unit,
+        rateScale: Float = 1.0f,
     ): Boolean {
         ensureLocalTts()
         val engine = tts
@@ -212,7 +213,7 @@ class SpeechController(
             VoiceOption.DALIA -> 1.04f
             else -> 1.0f
         }
-        engine.setSpeechRate((prosody.rateMultiplier * voiceRateBias).coerceIn(0.6f, 1.5f))
+        engine.setSpeechRate((prosody.rateMultiplier * voiceRateBias * rateScale).coerceIn(0.6f, 1.5f))
         engine.setPitch((voice.pitchBias * prosody.pitchMultiplier).coerceIn(0.65f, 1.45f))
 
         val id = UUID.randomUUID().toString()

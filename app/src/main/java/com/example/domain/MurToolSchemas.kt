@@ -750,6 +750,54 @@ object MurToolSchemas {
                 ParamDef("mode", "string", "Modo de compactación: safe, summarize o aggressive.", required = false, enumValues = listOf("safe", "summarize", "aggressive")),
             ),
         ),
+        ToolDef(
+            name = "mur_settings",
+            description = "Consulta o ajusta de forma autónoma la configuración de comodidad, accesibilidad y consumo de recursos del móvil (perfil de energía, Lectura fácil para adultos mayores o principiantes, tamaño de subtítulos, velocidad de voz, autogestión, sensores, 2º plano, modo silencioso o guía a ajustes del sistema), respetando siempre Sentinel y permisos OS.",
+            params = listOf(
+                ParamDef("action", "string", "status (leer estado claro), optimize_resources (aliviar batería/RAM/caché) o tune (ajustar comodidad).", required = false, enumValues = listOf("status", "optimize_resources", "tune")),
+                ParamDef("power_profile", "string", "Perfil de recursos: auto, eco, balanced o active.", required = false, enumValues = listOf("auto", "eco", "balanced", "active")),
+                ParamDef("accessible_mode", "boolean", "Activa o desactiva Modo sencillo / Lectura fácil (subtítulos grandes y voz pausada).", required = false),
+                ParamDef("autonomous_management", "boolean", "Activa o desactiva la autogestión automática de recursos y caché.", required = false),
+                ParamDef("speech_speed", "number", "Velocidad de voz entre 0.75 (más pausada) y 1.15.", required = false),
+                ParamDef("subtitle_size", "number", "Escala de tamaño de subtítulos entre 0.90 y 1.45.", required = false),
+                ParamDef("sensors_enabled", "boolean", "Activa o pausa sensores físicos del estudio.", required = false),
+                ParamDef("background_presence", "boolean", "Activa o pausa la presencia en segundo plano.", required = false),
+                ParamDef("hologram_enabled", "boolean", "Activa o desactiva la proyección holográfica.", required = false),
+                ParamDef("voice_silent_mode", "boolean", "Activa o desactiva el modo silencioso del Enjambre.", required = false),
+                ParamDef("camera_awareness", "boolean", "Activa o desactiva la mirada periódica por cámara (requiere permiso).", required = false),
+                ParamDef("proactive_level", "string", "Nivel de iniciativa en rutinas: off, low, default o high.", required = false, enumValues = listOf("off", "low", "default", "high")),
+                ParamDef("quiet_hours_start", "string", "Inicio de silencio nocturno (HH:mm).", required = false),
+                ParamDef("quiet_hours_end", "string", "Fin de silencio nocturno (HH:mm).", required = false),
+                ParamDef("open_settings_guide", "string", "Opcional: abrir pantalla guiada del teléfono (notifications, app_permissions o accessibility).", required = false, enumValues = listOf("notifications", "app_permissions", "accessibility")),
+            ),
+        ),
+        ToolDef(
+            name = "custom_tool_create",
+            description = "Crea o actualiza una herramienta callable propia persistente (prefijo custom_*) para una tarea solicitada por la persona o para automatizar flujos repetitivos detectados (pipeline de herramientas, script JS en sandbox o extracción web).",
+            params = listOf(
+                ParamDef("name", "string", "Nombre corto en snake_case (ej. reporte_clima_pdf; se normaliza como custom_*)."),
+                ParamDef("description", "string", "Qué hace la herramienta y cuándo invocarla."),
+                ParamDef("kind", "string", "Tipo de ejecución: pipeline, js_script o web_extract.", enumValues = listOf("pipeline", "js_script", "web_extract")),
+                ParamDef("params_json", "string", "JSON array opcional con parámetros: [{\"name\":\"ciudad\",\"type\":\"string\",\"description\":\"...\",\"required\":true}].", required = false),
+                ParamDef("steps_json", "string", "Si kind=pipeline: JSON array de pasos [{\"tool\":\"web_search\",\"args\":{\"query\":\"clima {{ciudad}}\"}}].", required = false),
+                ParamDef("script_code", "string", "Si kind=js_script: código JS (lee params desde args y workspace con readFile/writeFile).", required = false),
+                ParamDef("url_template", "string", "Si kind=web_extract: URL https:// con placeholders {{param}}.", required = false),
+                ParamDef("auto_created", "boolean", "true si MUR la crea autónomamente al detectar una tarea repetitiva.", required = false),
+                ParamDef("source_pattern", "string", "Clave intentKey opcional del patrón repetitivo detectado.", required = false),
+            ),
+        ),
+        ToolDef(
+            name = "custom_tool_list",
+            description = "Lista las herramientas personalizadas (custom_*) creadas para el usuario o detectadas por repetición, junto con su conteo de uso.",
+            params = emptyList(),
+        ),
+        ToolDef(
+            name = "custom_tool_delete",
+            description = "Elimina una herramienta personalizada (custom_*) que ya no sea necesaria.",
+            params = listOf(
+                ParamDef("name", "string", "Nombre de la herramienta custom_* a borrar."),
+            ),
+        ),
     )
 
     fun toOpenAiToolsJson(allowedNames: Set<String>? = null): JSONArray {

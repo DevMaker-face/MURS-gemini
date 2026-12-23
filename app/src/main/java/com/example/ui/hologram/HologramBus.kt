@@ -97,6 +97,17 @@ object HologramBus {
         _session.update { it.copy(active = false) }
     }
 
+    fun trimTo(maxLines: Int = 16) {
+        val keep = maxLines.coerceAtLeast(0)
+        _session.update { cur ->
+            val trimmed = if (keep == 0) emptyList() else cur.lines.takeLast(keep)
+            cur.copy(
+                active = if (cur.pinned) cur.active else false,
+                lines = trimmed,
+            )
+        }
+    }
+
     fun clear() {
         _session.value = HologramSession(pinned = _session.value.pinned)
     }

@@ -165,8 +165,12 @@ object UserLearningEngine {
 
         if (activeOfferSender.isNullOrBlank()) return null
 
+        val hasReplyCommand = listOf(
+            "responde", "contesta", "dile", "mandale", "enviale", "escribele", "ponle", "avisale",
+        ).any { it in norm }
+
         // 3. Declining the pending offer ("no", "no la leas", "no lo abras", "ahora no")
-        val isShortDecline = norm in setOf(
+        val isShortDecline = !hasReplyCommand && (norm in setOf(
             "no", "no gracias", "nop", "nope", "nel", "ahora no", "despues",
             "dejalo", "dejala", "no lo leas", "no la leas", "no lo abras",
             "no la abras", "no hace falta", "no quiero", "paso",
@@ -176,7 +180,7 @@ object UserLearningEngine {
             ("no la leas" in norm && norm.length <= 48) ||
             ("no lo abras" in norm && norm.length <= 48) ||
             ("no la abras" in norm && norm.length <= 48) ||
-            ("no quiero que" in norm && ("leas" in norm || "abras" in norm) && norm.length <= 54)
+            ("no quiero que" in norm && ("leas" in norm || "abras" in norm) && norm.length <= 54))
 
         if (isShortDecline) {
             return NotificationDecisionIntent.DeclineRead()
@@ -184,11 +188,11 @@ object UserLearningEngine {
 
         // 4. Accepting the pending offer ("sí", "léelo", "dime qué dice", "sí siempre")
         val alwaysCue = "siempre" in norm || "todos sus mensajes" in norm || "cada vez" in norm
-        val isShortAccept = norm in setOf(
+        val isShortAccept = !hasReplyCommand && (norm in setOf(
             "si", "claro", "dale", "vale", "ok", "okay", "bueno", "por favor",
             "leelo", "leela", "leemelo", "leemela", "dime", "dime que dice",
             "si por favor", "si leelo", "si leela", "siempre", "si siempre", "leelo siempre",
-        ) || Regex("^(?:si|dale|claro|ok)\\b.*\\b(?:leelo|leela|leemelo|leemela|dime|siempre)\\b").containsMatchIn(norm)
+        ) || Regex("^(?:si|dale|claro|ok)\\b.*\\b(?:leelo|leela|leemelo|leemela|dime|siempre)\\b").containsMatchIn(norm))
 
         if (isShortAccept) {
             return NotificationDecisionIntent.AcceptRead(always = alwaysCue)

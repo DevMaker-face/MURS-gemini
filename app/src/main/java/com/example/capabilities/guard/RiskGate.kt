@@ -57,7 +57,25 @@ object RiskGate {
         "swarm_peers",
         // Auditar uso de almacenamiento interno y espacio libre es lectura pura.
         "storage_status",
+        // Consultar estado y optimizar recursos/comodidad sin debilitar seguridad.
+        "mur_settings",
+        // Consultar el catálogo de herramientas creadas por MUR.
+        "custom_tool_list",
     )
+
+    private val customToolRisks = java.util.concurrent.ConcurrentHashMap<String, RiskLevel>()
+
+    fun registerCustomToolRisk(toolName: String, level: RiskLevel) {
+        if (toolName.startsWith("custom_") && toolName != "custom_tool_create" &&
+            toolName != "custom_tool_list" && toolName != "custom_tool_delete"
+        ) {
+            customToolRisks[toolName] = level
+        }
+    }
+
+    fun unregisterCustomToolRisk(toolName: String) {
+        customToolRisks.remove(toolName)
+    }
 
     private val MODERATE_TOOLS = setOf(
         "tasks_create", "tasks_update", "memory_write", "pose_save",
@@ -84,6 +102,8 @@ object RiskGate {
         "swarm_peer_action", "swarm_block",
         // Compactar y resumir datos antiguos o caché temporal (agresivo sube a SENSITIVE).
         "storage_compact",
+        // Crear o borrar herramientas propias dinámicas (sube a SENSITIVE si ejecuta JS o steps sensibles).
+        "custom_tool_create", "custom_tool_delete",
     )
 
     private val SENSITIVE_TOOLS = setOf(
@@ -105,10 +125,11 @@ object RiskGate {
     )
 
     fun assess(toolName: String, args: Map<String, JsonElement>): RiskLevel {
-        val static = when (toolName) {
-            in SENSITIVE_TOOLS -> RiskLevel.SENSITIVE
-            in MODERATE_TOOLS -> RiskLevel.MODERATE
-            in SAFE_TOOLS -> RiskLevel.SAFE
+        val static = when {
+            toolName in SENSITIVE_TOOLS -> RiskLevel.SENSITIVE
+            toolName in MODERATE_TOOLS -> RiskLevel.MODERATE
+            toolName in SAFE_TOOLS -> RiskLevel.SAFE
+            toolName.startsWith("custom_") -> customToolRisks[toolName] ?: RiskLevel.MODERATE
             else -> RiskLevel.MODERATE // tool desconocido: prudente por defecto
         }
         val dynamic = dynamicRisk(toolName, args) ?: return static
@@ -178,6 +199,27 @@ object RiskGate {
             "storage_compact" -> when (arg(args, "mode")?.lowercase()) {
                 "aggressive", "profunda", "agresiva", "deep", "max" -> RiskLevel.SENSITIVE
                 else -> null
+            }
+            "mur_settings" -> {
+                val camOn = arg(args, "camera_awareness")?.lowercase() == "true"
+                val autoOff = arg(args, "autonomous_management")?.lowercase() == "false"
+                val guide = arg(args, "open_settings_guide")
+                when {
+                    camOn || autoOff || !guide.isNullOrBlank() -> RiskLevel.SENSITIVE
+                    action?.lowercase() == "tune" -> RiskLevel.MODERATE
+                    else -> null
+                }
+            }
+            "custom_tool_create" -> {
+                val kind = arg(args, "kind")?.lowercase()
+                val autoCreated = arg(args, "auto_created")?.lowercase() == "true"
+                val stepsJson = arg(args, "steps_json").orEmpty()
+                val usesSensitiveStep = SENSITIVE_TOOLS.any { s -> "\"$s\"" in stepsJson }
+                if (kind == "js_script" || autoCreated || usesSensitiveStep) {
+                    RiskLevel.SENSITIVE
+                } else {
+                    RiskLevel.MODERATE
+                }
             }
             else -> null
         }

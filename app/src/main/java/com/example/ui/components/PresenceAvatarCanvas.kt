@@ -155,6 +155,8 @@ fun PresenceAvatarCanvas(
     onLimbSnapshotCompleted: (Map<String, FloatArray>) -> Unit = {},
     onCustomAvatarLoadFailed: (String) -> Unit = {},
     onAutoYawCorrected: (String?, String?, Float) -> Unit = { _, _, _ -> },
+    targetFps: Int = 24,
+    renderPaused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -248,14 +250,25 @@ fun PresenceAvatarCanvas(
         )
     }
 
-    // Pause Filament GPU loop automatically when backgrounded
+    val currentTargetFps by rememberUpdatedState(targetFps)
+    val currentRenderPaused by rememberUpdatedState(renderPaused)
+
+    // Pause Filament GPU loop automatically when backgrounded, occluded, or throttled by ResourceGovernor
     DisposableEffect(renderer, lifecycleOwner) {
         val choreographer = Choreographer.getInstance()
         var running = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        var lastRenderedNanos = 0L
         val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!running) return
-                renderer.renderFrame(frameTimeNanos)
+                val fps = currentTargetFps
+                if (!currentRenderPaused && fps > 0) {
+                    val minIntervalNanos = (1_000_000_000L / fps.coerceIn(1, 60)) - 1_500_000L
+                    if (lastRenderedNanos == 0L || frameTimeNanos - lastRenderedNanos >= minIntervalNanos) {
+                        lastRenderedNanos = frameTimeNanos
+                        renderer.renderFrame(frameTimeNanos)
+                    }
+                }
                 choreographer.postFrameCallback(this)
             }
         }
@@ -264,6 +277,7 @@ fun PresenceAvatarCanvas(
                 Lifecycle.Event.ON_RESUME -> {
                     if (!running) {
                         running = true
+                        lastRenderedNanos = 0L
                         choreographer.postFrameCallback(frameCallback)
                     }
                 }

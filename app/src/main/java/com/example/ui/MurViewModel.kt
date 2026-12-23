@@ -1,11 +1,13 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -15,8 +17,12 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import com.example.BuildConfig
 import com.example.audio.SpeechController
 import com.example.audio.TtsCategory
@@ -46,7 +52,14 @@ import com.example.avatar3d.AvatarDiagnosticSession
 import com.example.capabilities.avatars.AvatarControl
 import com.example.capabilities.avatars.AvatarLibrary
 import com.example.capabilities.avatars.CustomAvatar
+import com.example.capabilities.config.DeviceResourceProbe
+import com.example.capabilities.config.EffectiveResourcePolicy
 import com.example.capabilities.config.MurConfigStore
+import com.example.capabilities.config.MurSelfCareEngine
+import com.example.capabilities.config.PowerProfile
+import com.example.capabilities.config.ResourcePolicyEngine
+import com.example.capabilities.config.SelfCareAction
+import com.example.capabilities.config.SelfCareActionKind
 import com.example.capabilities.documents.AnalyzedDocumentRecord
 import com.example.capabilities.documents.DocumentAccessEngine
 import com.example.capabilities.documents.DocumentAccessPolicy
@@ -234,6 +247,7 @@ data class MurUiState(
     val tasks: List<MurTask> = emptyList(),
     val memoryLines: List<String> = emptyList(),
     val skills: List<MurSkill> = emptyList(),
+    val customTools: List<com.example.capabilities.tools.CustomToolSpec> = emptyList(),
     val poses: List<LearnedPose> = emptyList(),
     val learnedTraits: List<LearnedUserTrait> = emptyList(),
     val notificationRules: List<NotificationSenderRule> = emptyList(),
@@ -277,6 +291,17 @@ data class MurUiState(
     val dismissedGithubVersion: String = "",
     val storageReport: com.example.capabilities.memory.StorageReport? = null,
     val storageCompacting: Boolean = false,
+    val autonomousManagementEnabled: Boolean = true,
+    val accessibleCareMode: Boolean = false,
+    val powerProfile: String = "auto",
+    val effectivePowerProfile: String = "balanced",
+    val speechSpeedScale: Float = 1.0f,
+    val subtitleSizeScale: Float = 1.0f,
+    val targetAvatarFps: Int = 24,
+    val hologramAnimationsEnabled: Boolean = true,
+    val resourceStatusText: String = "",
+    val selfCareHighlights: List<String> = emptyList(),
+    val selfCareActions: List<SelfCareAction> = emptyList(),
 )
 
 /** Snapshot de un documento de memoria para la UI. */
@@ -437,6 +462,11 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     val studioEnvironment: StateFlow<StudioEnvironmentSnapshot> = sensorHub.snapshot
     val backgroundPresenceRunning: StateFlow<Boolean> = MurPresenceService.running
     private var appInForeground: Boolean = true
+    @Volatile
+    private var latestResourcePolicy: EffectiveResourcePolicy? = null
+    @Volatile
+    private var lastSelfCarePromptDigest: String = ""
+    private var lastAutoCacheCompactionAtMs: Long = 0L
     private val lastSwarmOutbound = java.util.concurrent.atomic.AtomicReference<Pair<String, String>?>(null)
     private var userForegroundJob: Job? = null
     @Volatile
@@ -492,6 +522,10 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         tools.onCheckGithubUpdate = { checkGithubUpdatesForTool() }
         tools.storageEngine = storageEngine
         tools.onStorageCompacted = { _ -> refreshInternalRecords() }
+        tools.onSelfCareToolAction = { action, args -> handleMurSettingsTool(action, args) }
+        com.example.capabilities.config.MurMemoryManager.register("browser") { level ->
+            browserController.trimMemory(level)
+        }
         com.example.capabilities.background.SwarmRecoveryWorker.cancel(application)
         viewModelScope.launch {
             val resumed = agentOrchestrator.resumeInterruptedSessions()
@@ -611,8 +645,14 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     proactiveLevel = cfg.proactiveLevel,
                     swarmBackgroundContinue = cfg.swarmBackgroundContinue,
                     voiceSilentMode = cfg.voiceSilentMode,
+                    autonomousManagementEnabled = cfg.autonomousManagementEnabled,
+                    accessibleCareMode = cfg.accessibleCareMode,
+                    powerProfile = PowerProfile.fromId(cfg.powerProfile).id,
+                    speechSpeedScale = MurSelfCareEngine.effectiveSpeechSpeed(cfg),
+                    subtitleSizeScale = MurSelfCareEngine.effectiveSubtitleScale(cfg),
                 )
             }
+            refreshResourcePolicy(triggerAutoCare = true)
         }
         refreshMemoryDocs()
 
@@ -1128,6 +1168,12 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
         startIdleTicker()
         startCameraAwarenessLoop()
+        browserController.onToastMessage = { msg -> showToast(msg, 2800L) }
+        tools.stepRiskGuard = { toolName, stepArgs -> guard.authorize(toolName, stepArgs) }
+        tools.onCustomToolsChanged = { refreshInternalRecords() }
+        viewModelScope.launch(Dispatchers.IO) {
+            tools.customToolRegistry.syncRiskGate()
+        }
         viewModelScope.launch {
             browserController.state.collect { bState ->
                 _uiState.update { it.copy(browser = bState) }
@@ -2092,10 +2138,73 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun browserForward() {
+        viewModelScope.launch {
+            browserController.goForwardUser()
+        }
+    }
+
     fun browserRefresh() {
         viewModelScope.launch {
             browserController.reloadUser()
         }
+    }
+
+    fun browserNewTab(url: String = "https://www.google.com") {
+        viewModelScope.launch {
+            browserController.newTab(url)
+        }
+    }
+
+    fun browserSelectTab(tabId: String) {
+        viewModelScope.launch {
+            browserController.selectTab(tabId)
+        }
+    }
+
+    fun browserCloseTab(tabId: String) {
+        viewModelScope.launch {
+            browserController.closeTab(tabId)
+        }
+    }
+
+    fun browserToggleDesktopMode() {
+        val next = !_uiState.value.browser.desktopMode
+        viewModelScope.launch {
+            browserController.setDesktopMode(next)
+            showToast(
+                if (next) "Modo escritorio activado." else "Modo móvil activado.",
+                2000L,
+            )
+        }
+    }
+
+    fun browserFindInPage(query: String) {
+        viewModelScope.launch {
+            browserController.findInPage(query)
+        }
+    }
+
+    fun browserFindNext(forward: Boolean) {
+        viewModelScope.launch {
+            browserController.findNext(forward)
+        }
+    }
+
+    fun browserClearFind() {
+        viewModelScope.launch {
+            browserController.clearFindInPage()
+        }
+    }
+
+    fun browserClearSiteData() {
+        viewModelScope.launch {
+            browserController.clearBrowsingData(clearCookies = true)
+        }
+    }
+
+    fun browserClosePopup() {
+        browserController.closePopupWindow()
     }
 
     fun openExternalBrowser() {
@@ -3179,6 +3288,12 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 val offerSummary = activeOffer?.let {
                     "${it.appName} de ${it.displayOrigin} (id ${it.id})"
                 }.orEmpty()
+                val repetitionHint = withContext(Dispatchers.IO) {
+                    tools.repetitionTracker.pendingOpportunity(tools.customToolRegistry.list())?.let { opp ->
+                        "Patrón repetido ${opp.count}x: «${opp.sampleGoal}» usando [${opp.toolsSequence.joinToString(", ")}]. " +
+                            "Nombre sugerido: ${opp.suggestedName} | source_pattern: ${opp.intentKey}"
+                    }.orEmpty()
+                }
                 val bodySnapshot = BodyAwarenessSnapshot(
                     cameraView = stateNow.cameraView,
                     emotion = stateNow.emotion,
@@ -3207,6 +3322,8 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     visualAwarenessDigest = cameraAwarenessManager.state.value.formatForPrompt(),
                     recentActionEffectsDigest = recentEffectsDigest(),
                     networkingDigest = networkingManager.buildPromptDigest(),
+                    selfCareDigest = buildSelfCarePromptDigest(),
+                    repetitionOpportunityDigest = repetitionHint,
                 )
                 val result = agentRuntime.runTurn(
                     request = AgentTurnRequest(
@@ -3287,6 +3404,15 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (turn.origin == TurnOrigin.USER && activeOffer != null) {
                     clearPendingNotificationOffer()
+                }
+                if (turn.origin == TurnOrigin.USER && visibleToolsUsed.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        tools.repetitionTracker.recordUserWorkflow(
+                            userText = cleanInputLabel,
+                            toolsUsed = visibleToolsUsed,
+                            existingCustomTools = tools.customToolRegistry.list(),
+                        )
+                    }
                 }
                 refreshInternalRecords()
 
@@ -3439,13 +3565,21 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         subtitleClearJob?.cancel()
         cancelActiveGestureJobs()
 
-        val selectedVoice = voiceOverride ?: _uiState.value.voice
+        val uiSnapshot = _uiState.value
+        val selectedVoice = voiceOverride ?: uiSnapshot.voice
+        val speedScale = MurSelfCareEngine.effectiveSpeechSpeed(
+            com.example.capabilities.config.MurCapabilitiesConfig(
+                accessibleCareMode = uiSnapshot.accessibleCareMode,
+                speechSpeedScale = uiSnapshot.speechSpeedScale,
+            ),
+        )
         val prosody = MoodEngine.prosodia(emotion)
-        val wordTimings = LipsyncEs.estimateWordTimings(text, prosody.rateMultiplier)
-        val estimatedTotalMs = LipsyncEs.estimateTotalSpeechMs(text, prosody.rateMultiplier)
+        val effectiveRate = (prosody.rateMultiplier * speedScale).coerceIn(0.68f, 1.35f)
+        val wordTimings = LipsyncEs.estimateWordTimings(text, effectiveRate)
+        val estimatedTotalMs = LipsyncEs.estimateTotalSpeechMs(text, effectiveRate)
         val visemeTrack = LipsyncEs.textToVisemes(text, estimatedTotalMs)
         val plannedGestures = AvatarMotion.planGestures(gestures, wordTimings)
-        val cues = SubtitleCueEngine.buildCues(text, maxCharsPerCue = 78)
+        val cues = SubtitleCueEngine.buildCues(text, maxCharsPerCue = if (uiSnapshot.accessibleCareMode) 62 else 78)
         val firstCueText = cues.firstOrNull()?.text ?: text
 
         fun scheduleGestures() {
@@ -3458,7 +3592,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val userGeminiKey = _uiState.value.geminiConfig.apiKey.trim()
+        val userGeminiKey = uiSnapshot.geminiConfig.apiKey.trim()
         if (selectedVoice.isGeminiNative && userGeminiKey.isNotBlank()) {
             liveTelemetry.prepareSpeech(visemeTrack)
             _uiState.update {
@@ -3515,6 +3649,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                         cues = cues,
                         voice = VoiceOption.CATALINA,
                         prosody = prosody,
+                        rateScale = speedScale,
                         visemeTrack = visemeTrack,
                         estimatedTotalMs = estimatedTotalMs,
                         scheduleGestures = ::scheduleGestures,
@@ -3530,6 +3665,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 cues = cues,
                 voice = selectedVoice,
                 prosody = prosody,
+                rateScale = speedScale,
                 visemeTrack = visemeTrack,
                 estimatedTotalMs = estimatedTotalMs,
                 scheduleGestures = ::scheduleGestures,
@@ -3542,6 +3678,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         cues: List<SubtitleCueEngine.SubtitleCue>,
         voice: VoiceOption,
         prosody: com.example.domain.VoiceProsody,
+        rateScale: Float,
         visemeTrack: LipsyncEs.VisemeTrack,
         estimatedTotalMs: Long,
         scheduleGestures: () -> Unit,
@@ -3564,6 +3701,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             text = text,
             voice = voice,
             prosody = prosody,
+            rateScale = rateScale,
             onStart = {
                 _uiState.update { it.copy(status = PresenceStatus.SPEAKING) }
             },
@@ -3755,6 +3893,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshInternalRecords() {
         refreshRecordsJob?.cancel()
         refreshRecordsJob = viewModelScope.launch {
+            delay(120L)
             refreshInternalRecordsNow()
         }
     }
@@ -3764,6 +3903,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             val tasks = store.readTasks()
             val memoryLines = store.readMemoryLines()
             val skills = store.listSkills()
+            val customTools = tools.customToolRegistry.list()
             val poses = store.readLearnedPoses().values.toList()
             val learnedTraits = store.readLearnedTraits()
             val notificationRules = store.readNotificationRules()
@@ -3784,6 +3924,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     tasks = tasks,
                     memoryLines = memoryLines,
                     skills = skills,
+                    customTools = customTools,
                     poses = poses,
                     learnedTraits = learnedTraits,
                     notificationRules = notificationRules,
@@ -3796,6 +3937,15 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             updater
         }
         _uiState.update(applySnapshot)
+    }
+
+    fun deleteCustomTool(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (tools.customToolRegistry.delete(name)) {
+                refreshInternalRecordsNow()
+                showToast("Herramienta $name eliminada.", 2200L)
+            }
+        }
     }
 
     fun compactStorage(mode: com.example.capabilities.memory.CompactionMode) {
@@ -4002,6 +4152,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshNotificationAccess() {
         val enabled = NotificationBridgeRepository.isNotificationAccessEnabled(getApplication())
         _uiState.update { it.copy(notificationAccessEnabled = enabled) }
+        viewModelScope.launch { refreshResourcePolicy(triggerAutoCare = false) }
     }
 
     fun openNotificationAccessSettings() {
@@ -5334,6 +5485,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         appInForeground = true
         com.example.capabilities.background.SwarmRecoveryWorker.cancel(getApplication())
+        browserController.onAppForegrounded()
         sleepManager.markAwake()
         refreshNotificationAccess()
         sensorHub.refreshPermissions()
@@ -5348,6 +5500,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
             MurPresenceService.stop(getApplication())
         }
         viewModelScope.launch {
+            refreshResourcePolicy(triggerAutoCare = true)
             runCatching { cameraAwarenessManager.refreshPermissionAndConfig(configStore.current()) }
             runCatching { contextAwarenessHub.refreshLocation(forceActiveFix = false) }
             delay(2_200L)
@@ -5372,11 +5525,20 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onAppBackgrounded() {
         appInForeground = false
+        com.example.capabilities.config.MurMemoryManager.trimOnBackground()
+        browserController.onAppBackgrounded()
+        viewModelScope.launch { refreshResourcePolicy(triggerAutoCare = false) }
+        val ecoThrottle = latestResourcePolicy?.accelerometerUiThrottleMs ?: 750L
+        sensorHub.setEcoMode(eco = true, throttleMs = ecoThrottle)
+        runCatching { swarmHub.setLowPowerMode(true) }
         if (agentOrchestrator.hasLiveSessions()) {
             com.example.capabilities.background.SwarmRecoveryWorker.enqueue(getApplication(), delaySeconds = 10L)
         }
         val cfg = _uiState.value
         val keepSwarmAlive = swarmState.value.enabled || swarmHub.isSwarmDesiredOrRunning
+        if (cfg.backgroundPresenceEnabled) {
+            com.example.capabilities.background.BackgroundMaintenanceWorker.schedule(getApplication())
+        }
         if (cfg.backgroundPresenceEnabled || keepSwarmAlive) {
             sensorHub.setPowerMode(
                 if (cfg.backgroundPresenceEnabled && cfg.sensorsEnabled) {
@@ -5397,17 +5559,20 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_uiState.value.backgroundPresenceEnabled
         viewModelScope.launch {
             configStore.update { it.copy(backgroundPresenceEnabled = next) }
+            refreshResourcePolicy(triggerAutoCare = false)
         }
         sensorHub.setBackgroundPresenceFlag(next)
         _uiState.update { it.copy(backgroundPresenceEnabled = next) }
         if (next) {
             showToast("Presencia en 2º plano activa: consumo mínimo cuando salgas.", 3400L)
+            com.example.capabilities.background.BackgroundMaintenanceWorker.schedule(getApplication())
             // Iniciamos el servicio de inmediato mientras estamos en primer plano.
             MurPresenceService.start(
                 getApplication(),
                 swarmKeepAlive = swarmState.value.enabled || swarmHub.isSwarmDesiredOrRunning,
             )
         } else {
+            com.example.capabilities.background.BackgroundMaintenanceWorker.cancel(getApplication())
             if (!swarmState.value.enabled && !swarmHub.isSwarmDesiredOrRunning) {
                 MurPresenceService.stop(getApplication())
             }
@@ -5419,6 +5584,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         val next = !_uiState.value.sensorsEnabled
         viewModelScope.launch {
             configStore.update { it.copy(sensorsEnabled = next) }
+            refreshResourcePolicy(triggerAutoCare = false)
         }
         sensorHub.setSensorsEnabled(next)
         _uiState.update { it.copy(sensorsEnabled = next) }
@@ -5521,6 +5687,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        com.example.capabilities.config.MurMemoryManager.unregister("browser")
         idleTickerJob?.cancel()
         cameraLoopJob?.cancel()
         userForegroundJob?.cancel()
@@ -6228,10 +6395,11 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         cameraLoopJob?.cancel()
         cameraLoopJob = viewModelScope.launch {
             while (isActive) {
-                delay(30_000L)
+                val cameraEnabled = cameraAwarenessManager.state.value.enabled
+                delay(if (cameraEnabled && appInForeground) 45_000L else 90_000L)
+                if (!cameraAwarenessManager.state.value.enabled || !appInForeground) continue
                 val st = _uiState.value
-                if (appInForeground &&
-                    st.status == PresenceStatus.IDLE &&
+                if (st.status == PresenceStatus.IDLE &&
                     st.pendingApproval == null &&
                     st.diagnosticSession == null &&
                     cameraAwarenessManager.isPeriodicCheckDue()
@@ -6246,22 +6414,341 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
         idleTickerJob?.cancel()
         idleTickerJob = viewModelScope.launch {
             while (isActive) {
-                delay(45_000L)
+                val waitMs = latestResourcePolicy?.idleTickerIntervalMs ?: if (appInForeground) 120_000L else 240_000L
+                delay(waitMs)
+                if (!appInForeground) continue
+                refreshResourcePolicy(triggerAutoCare = true)
                 val state = _uiState.value
                 if (state.status == PresenceStatus.IDLE && state.pendingApproval == null && state.diagnosticSession == null) {
-                    val activities = listOf(
-                        "MUR observó tus rutinas diarias para sincronizarse mejor contigo.",
-                        "MUR practicó vocabulario en nuevos idiomas y optimizó su agente local.",
-                        "MUR investigó patrones de desarrollo en su harness de agentes en Node.js.",
-                        "MUR repasó notas de su memoria persistente para anticiparse a tus consultas.",
-                    )
-                    val chosen = activities.random()
                     _uiState.update { it.copy(idleCycle = it.idleCycle + 1) }
-                    store.appendMemory(chosen, "actividad_autonoma")
-                    Log.d(TAG, "Autonomous idle activity: $chosen")
                 }
             }
         }
+    }
+
+    // --- Autogestión de recursos y Modo sencillo / Lectura fácil ---
+
+    fun setAutonomousManagementEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.update { it.copy(autonomousManagementEnabled = enabled) }
+            _uiState.update { it.copy(autonomousManagementEnabled = enabled) }
+            refreshResourcePolicy(triggerAutoCare = enabled)
+            showToast(
+                if (enabled) "Autogestión activa: MUR cuida batería, memoria y espacio por ti."
+                else "Autogestión en pausa: conservarás tus ajustes tal como los dejaste.",
+                3200L,
+            )
+        }
+    }
+
+    fun setAccessibleCareMode(enabled: Boolean) {
+        viewModelScope.launch {
+            configStore.update { cur ->
+                MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    accessibleCareMode = enabled,
+                )
+            }
+            val cfg = configStore.current()
+            _uiState.update {
+                it.copy(
+                    accessibleCareMode = cfg.accessibleCareMode,
+                    speechSpeedScale = MurSelfCareEngine.effectiveSpeechSpeed(cfg),
+                    subtitleSizeScale = MurSelfCareEngine.effectiveSubtitleScale(cfg),
+                )
+            }
+            refreshResourcePolicy(triggerAutoCare = false)
+            showToast(
+                if (enabled) "Lectura fácil activa: subtítulos más grandes, voz pausada y lenguaje claro."
+                else "Modo estándar restaurado.",
+                3400L,
+            )
+        }
+    }
+
+    fun setPowerProfile(profileId: String) {
+        val profile = PowerProfile.fromId(profileId)
+        viewModelScope.launch {
+            configStore.update { it.copy(powerProfile = profile.id) }
+            _uiState.update { it.copy(powerProfile = profile.id) }
+            refreshResourcePolicy(triggerAutoCare = false)
+            showToast("Perfil de recursos: ${profile.labelEs}. ${profile.descriptionEs}", 3200L)
+        }
+    }
+
+    fun setSpeechSpeedScale(scale: Float) {
+        val clamped = scale.coerceIn(MurSelfCareEngine.MIN_SPEECH_SPEED, MurSelfCareEngine.MAX_SPEECH_SPEED)
+        viewModelScope.launch {
+            configStore.update {
+                MurSelfCareEngine.applySafeComfortTuning(current = it, speechSpeedScale = clamped)
+            }
+            val cfg = configStore.current()
+            _uiState.update { it.copy(speechSpeedScale = MurSelfCareEngine.effectiveSpeechSpeed(cfg)) }
+        }
+    }
+
+    fun setSubtitleSizeScale(scale: Float) {
+        val clamped = scale.coerceIn(MurSelfCareEngine.MIN_SUBTITLE_SCALE, MurSelfCareEngine.MAX_SUBTITLE_SCALE)
+        viewModelScope.launch {
+            configStore.update {
+                MurSelfCareEngine.applySafeComfortTuning(current = it, subtitleSizeScale = clamped)
+            }
+            val cfg = configStore.current()
+            _uiState.update { it.copy(subtitleSizeScale = MurSelfCareEngine.effectiveSubtitleScale(cfg)) }
+        }
+    }
+
+    fun optimizeResourcesNow() {
+        viewModelScope.launch {
+            val compacted = withContext(Dispatchers.IO) {
+                storageEngine.compact(
+                    mode = com.example.capabilities.memory.CompactionMode.SAFE_PRUNE,
+                    mailbox = agentOrchestrator.mailbox,
+                )
+            }
+            lastAutoCacheCompactionAtMs = System.currentTimeMillis()
+            val dev = withContext(Dispatchers.IO) { sampleDeviceResourceState() }
+            configStore.update { cur ->
+                MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    autonomousManagement = true,
+                    powerProfile = if (dev.isLowBatteryUnplugged || dev.isLowMemory) "eco" else "auto",
+                )
+            }
+            refreshInternalRecordsNow()
+            refreshResourcePolicy(triggerAutoCare = false)
+            val freed = if (compacted.bytesFreed > 0L) {
+                " Liberé ${com.example.capabilities.memory.StorageReport.formatBytes(compacted.bytesFreed)} de caché."
+            } else {
+                ""
+            }
+            showToast("Teléfono optimizado: memoria libre ${dev.availRamMb} MB y batería al ${dev.batteryPct}%.$freed", 4000L)
+        }
+    }
+
+    fun runSelfCareAction(kind: SelfCareActionKind, onOpenModelSetup: () -> Unit = {}) {
+        when (kind) {
+            SelfCareActionKind.OPEN_NOTIF_ACCESS -> openNotificationAccessSettings()
+            SelfCareActionKind.OPEN_APP_SETTINGS -> openAppPermissionsSettings()
+            SelfCareActionKind.OPEN_MODEL_SETUP -> onOpenModelSetup()
+            SelfCareActionKind.COMPACT_SAFE_CACHE -> compactStorage(com.example.capabilities.memory.CompactionMode.SAFE_PRUNE)
+            SelfCareActionKind.ENABLE_ACCESSIBLE_MODE -> setAccessibleCareMode(true)
+        }
+    }
+
+    private fun openAppPermissionsSettings() {
+        val ctx = getApplication<Application>()
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", ctx.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(intent) }
+            .onFailure { showToast("Abre Ajustes > Aplicaciones > MUR > Permisos.", 3800L) }
+    }
+
+    private fun sampleDeviceResourceState(): com.example.capabilities.config.DeviceResourceState {
+        val sw = swarmState.value
+        val onlineApproved = sw.peers.count {
+            it.status == com.example.capabilities.swarm.SwarmPeerStatus.APPROVED && it.online && !it.blocked
+        }
+        return DeviceResourceProbe.sample(
+            context = getApplication(),
+            swarmOnlinePeers = onlineApproved,
+            swarmDesiredOrRunning = sw.enabled || swarmHub.isSwarmDesiredOrRunning,
+        )
+    }
+
+    private suspend fun refreshResourcePolicy(triggerAutoCare: Boolean) {
+        val cfg = configStore.current()
+        val devState = withContext(Dispatchers.IO) { sampleDeviceResourceState() }
+        val st = _uiState.value
+        val isAnimating = st.status == PresenceStatus.SPEAKING ||
+            st.status == PresenceStatus.THINKING ||
+            st.diagnosticSession != null ||
+            st.activeGesture != null
+        val stageOccluded = st.inspectorOpen ||
+            st.notificationBridgeOpen ||
+            st.documentsSheetOpen ||
+            st.networkingSheetOpen ||
+            st.browser.visible
+        val policy = ResourcePolicyEngine.computePolicy(
+            configuredProfile = PowerProfile.fromId(cfg.powerProfile),
+            deviceState = devState,
+            appInForeground = appInForeground,
+            stageOccluded = stageOccluded,
+            isAnimatingActive = isAnimating,
+            tvMode = st.tvMode,
+        )
+        latestResourcePolicy = policy
+
+        sensorHub.setEcoMode(policy.sensorEcoMode, policy.accelerometerUiThrottleMs)
+        runCatching { swarmHub.setLowPowerMode(policy.swarmBtScanLowPower || policy.resolvedProfile == PowerProfile.ECO) }
+
+        val app = getApplication<Application>()
+        val micGranted = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val hasModel = (st.brainMode == BrainMode.GEMINI && st.geminiConfig.apiKey.isNotBlank()) ||
+            (st.brainMode == BrainMode.OPENAI_COMPATIBLE && st.openAiConfig.selectedModel.isNotBlank()) ||
+            st.brainMode == BrainMode.LOCAL
+
+        val eval = MurSelfCareEngine.evaluate(
+            config = cfg,
+            deviceState = devState,
+            policy = policy,
+            storageReport = st.storageReport,
+            notificationAccessEnabled = st.notificationAccessEnabled,
+            micGranted = micGranted,
+            hasReadyBrainModel = hasModel,
+            lastAutoCacheCompactionAtMs = lastAutoCacheCompactionAtMs,
+            nowMs = System.currentTimeMillis(),
+        )
+        lastSelfCarePromptDigest = eval.promptDigest
+
+        if (triggerAutoCare && eval.shouldRunSafeCacheCompaction && !st.storageCompacting) {
+            lastAutoCacheCompactionAtMs = System.currentTimeMillis()
+            viewModelScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    storageEngine.compact(
+                        mode = com.example.capabilities.memory.CompactionMode.SAFE_PRUNE,
+                        mailbox = agentOrchestrator.mailbox,
+                    )
+                }
+                if (res.bytesFreed > 0L) {
+                    refreshInternalRecordsNow()
+                    showToast(
+                        "Autogestión: liberé ${com.example.capabilities.memory.StorageReport.formatBytes(res.bytesFreed)} de archivos temporales.",
+                        3500L,
+                    )
+                }
+            }
+        }
+
+        _uiState.update {
+            it.copy(
+                autonomousManagementEnabled = cfg.autonomousManagementEnabled,
+                accessibleCareMode = cfg.accessibleCareMode,
+                powerProfile = PowerProfile.fromId(cfg.powerProfile).id,
+                effectivePowerProfile = policy.resolvedProfile.id,
+                speechSpeedScale = MurSelfCareEngine.effectiveSpeechSpeed(cfg),
+                subtitleSizeScale = MurSelfCareEngine.effectiveSubtitleScale(cfg),
+                targetAvatarFps = policy.targetAvatarFps,
+                hologramAnimationsEnabled = policy.hologramAnimationsEnabled,
+                resourceStatusText = eval.friendlyStatusEs,
+                selfCareHighlights = eval.highlightsEs,
+                selfCareActions = eval.suggestedActions,
+            )
+        }
+    }
+
+    private fun buildSelfCarePromptDigest(): String = lastSelfCarePromptDigest
+
+    private suspend fun handleMurSettingsTool(action: String, args: Map<String, JsonElement>): String {
+        val cleanAction = action.trim().lowercase().ifBlank { "status" }
+        fun strArg(key: String): String? =
+            (args[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotEmpty() }
+        fun boolArg(key: String): Boolean? =
+            (args[key] as? JsonPrimitive)?.booleanOrNull
+        fun floatArg(key: String): Float? =
+            (args[key] as? JsonPrimitive)?.content?.toFloatOrNull()
+
+        val guide = strArg("open_settings_guide")?.lowercase()
+        when (guide) {
+            "notifications" -> openNotificationAccessSettings()
+            "app_permissions" -> openAppPermissionsSettings()
+            "accessibility" -> openHandsSettings()
+        }
+
+        if (cleanAction == "optimize_resources") {
+            val compacted = withContext(Dispatchers.IO) {
+                storageEngine.compact(
+                    mode = com.example.capabilities.memory.CompactionMode.SAFE_PRUNE,
+                    mailbox = agentOrchestrator.mailbox,
+                )
+            }
+            lastAutoCacheCompactionAtMs = System.currentTimeMillis()
+            val dev = withContext(Dispatchers.IO) { sampleDeviceResourceState() }
+            configStore.update { cur ->
+                MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    autonomousManagement = true,
+                    powerProfile = if (dev.isLowBatteryUnplugged || dev.isLowMemory) "eco" else "auto",
+                )
+            }
+            refreshInternalRecordsNow()
+            refreshResourcePolicy(triggerAutoCare = false)
+            return buildString {
+                append("Listo, ya optimicé el consumo del teléfono (batería ${dev.batteryPct}%, memoria libre ${dev.availRamMb} MB). ")
+                if (compacted.bytesFreed > 0L) {
+                    append("Además limpié ${com.example.capabilities.memory.StorageReport.formatBytes(compacted.bytesFreed)} de caché temporal sin tocar tus recuerdos.")
+                } else {
+                    append("Todo está ligero y ordenado.")
+                }
+            }
+        }
+
+        if (cleanAction == "tune") {
+            val wantCamera = boolArg("camera_awareness")
+            configStore.update { cur ->
+                MurSelfCareEngine.applySafeComfortTuning(
+                    current = cur,
+                    autonomousManagement = boolArg("autonomous_management"),
+                    accessibleCareMode = boolArg("accessible_mode"),
+                    powerProfile = strArg("power_profile"),
+                    speechSpeedScale = floatArg("speech_speed"),
+                    subtitleSizeScale = floatArg("subtitle_size"),
+                    sensorsEnabled = boolArg("sensors_enabled"),
+                    backgroundPresenceEnabled = boolArg("background_presence"),
+                    hologramEnabled = boolArg("hologram_enabled"),
+                    voiceSilentMode = boolArg("voice_silent_mode"),
+                    quietHoursStart = strArg("quiet_hours_start"),
+                    quietHoursEnd = strArg("quiet_hours_end"),
+                    proactiveLevel = strArg("proactive_level"),
+                    cameraAwarenessEnabled = wantCamera,
+                )
+            }
+            val cfg = configStore.current()
+            voiceSilentMode = cfg.voiceSilentMode
+            sensorHub.setSensorsEnabled(cfg.sensorsEnabled)
+            sensorHub.setBackgroundPresenceFlag(cfg.backgroundPresenceEnabled)
+            com.example.ui.hologram.HologramBus.setEnabled(cfg.hologramEnabled)
+            if (wantCamera != null) {
+                cameraAwarenessManager.refreshPermissionAndConfig(cfg)
+            }
+            _uiState.update {
+                it.copy(
+                    sensorsEnabled = cfg.sensorsEnabled,
+                    backgroundPresenceEnabled = cfg.backgroundPresenceEnabled,
+                    voiceSilentMode = cfg.voiceSilentMode,
+                    quietHoursStart = cfg.quietHoursStart,
+                    quietHoursEnd = cfg.quietHoursEnd,
+                    proactiveLevel = cfg.proactiveLevel,
+                    autonomousManagementEnabled = cfg.autonomousManagementEnabled,
+                    accessibleCareMode = cfg.accessibleCareMode,
+                    powerProfile = PowerProfile.fromId(cfg.powerProfile).id,
+                    speechSpeedScale = MurSelfCareEngine.effectiveSpeechSpeed(cfg),
+                    subtitleSizeScale = MurSelfCareEngine.effectiveSubtitleScale(cfg),
+                )
+            }
+            refreshResourcePolicy(triggerAutoCare = false)
+            val st = _uiState.value
+            return buildString {
+                append("Ajustes guardados: ")
+                append("${st.resourceStatusText}. ")
+                append("Lectura fácil ${if (st.accessibleCareMode) "activada" else "desactivada"}. ")
+                if (guide != null) {
+                    append("Abrí la pantalla de ajustes del teléfono para que puedas activarlo si lo deseas.")
+                }
+            }.trim()
+        }
+
+        refreshResourcePolicy(triggerAutoCare = false)
+        val st = _uiState.value
+        val highlights = st.selfCareHighlights.joinToString(" | ")
+        val suggestions = st.selfCareActions.joinToString("; ") { "${it.kind.buttonLabelEs}: ${it.explanationEs}" }
+        return buildString {
+            append("${st.resourceStatusText}. ")
+            if (highlights.isNotBlank()) append("Detalles: $highlights. ")
+            if (suggestions.isNotBlank()) append("Recomendaciones opcionales: $suggestions")
+        }.trim()
     }
 
     // --- Actualizaciones de la app en GitHub ---

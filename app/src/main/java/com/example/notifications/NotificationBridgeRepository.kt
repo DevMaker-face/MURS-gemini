@@ -243,37 +243,135 @@ object NotificationBridgeRepository {
         }
     }
 
-    fun findNotification(idOrQuery: String): BridgedNotification? {
+    fun findNotification(
+        idOrQuery: String,
+        preferReplyable: Boolean = false,
+    ): BridgedNotification? {
         val list = _notifications.value
         if (list.isEmpty()) return null
         val q = idOrQuery.trim()
-        if (q.isEmpty()) return list.firstOrNull()
-        val ql = q.lowercase()
-        return list.firstOrNull { it.id.equals(q, ignoreCase = true) }
-            ?: list.firstOrNull { it.sender.equals(q, ignoreCase = true) || it.conversationTitle.equals(q, ignoreCase = true) }
-            ?: list.firstOrNull { matchesAppAlias(it, ql) }
-            ?: if (ql.length <= 2) {
-                val wordRegex = Regex("\\b${Regex.escape(ql)}\\b", RegexOption.IGNORE_CASE)
-                list.firstOrNull {
-                    wordRegex.containsMatchIn(it.appName) ||
-                        wordRegex.containsMatchIn(it.sender) ||
-                        wordRegex.containsMatchIn(it.conversationTitle)
-                }
-            } else {
-                list.firstOrNull {
-                    it.sender.contains(q, ignoreCase = true) ||
-                        it.conversationTitle.contains(q, ignoreCase = true) ||
-                        it.appName.contains(q, ignoreCase = true) ||
-                        it.content.contains(q, ignoreCase = true)
-                }
+        if (q.isNotEmpty()) {
+            list.firstOrNull { it.id.equals(q, ignoreCase = true) }?.let { return it }
+        }
+        val ordered = if (preferReplyable) {
+            list.sortedWith(
+                compareByDescending<BridgedNotification> { it.canReply }
+                    .thenBy { it.declinedByUser }
+                    .thenByDescending { it.timestampMs },
+            )
+        } else {
+            list
+        }
+        if (q.isEmpty()) return ordered.firstOrNull()
+        val ql = normalizeQueryText(q)
+        if (preferReplyable) {
+            val replyableOnly = ordered.filter { it.canReply }
+            if (replyableOnly.isNotEmpty()) {
+                findBestInPool(replyableOnly, ql, preferReplyable = true)?.let { return it }
             }
+        }
+        return findBestInPool(ordered, ql, preferReplyable = preferReplyable)
     }
 
+    private fun findBestInPool(
+        pool: List<BridgedNotification>,
+        ql: String,
+        preferReplyable: Boolean,
+    ): BridgedNotification? {
+        pool.firstOrNull {
+            normalizeQueryText(it.sender) == ql || normalizeQueryText(it.conversationTitle) == ql
+        }?.let { return it }
+        pool.firstOrNull { matchesAppAlias(it, ql) }?.let { return it }
+
+        if (ql.length <= 2) {
+            val wordRegex = Regex("\\b${Regex.escape(ql)}\\b", RegexOption.IGNORE_CASE)
+            return pool.firstOrNull {
+                wordRegex.containsMatchIn(it.appName) ||
+                    wordRegex.containsMatchIn(it.sender) ||
+                    wordRegex.containsMatchIn(it.conversationTitle)
+            }
+        }
+
+        pool.firstOrNull {
+            val senderN = normalizeQueryText(it.sender)
+            val convN = normalizeQueryText(it.conversationTitle)
+            val appN = normalizeQueryText(it.appName)
+            val contentN = normalizeQueryText(it.content)
+            ql in senderN || ql in convN || ql in appN || ql in contentN
+        }?.let { return it }
+
+        val tokens = ql
+            .split(Regex("[^\\p{L}\\p{N}_@]+"))
+            .filter { it.isNotBlank() && it !in QUERY_STOPWORDS }
+
+        if (tokens.isEmpty()) {
+            val wantsRecency = RECENCY_QUERY_WORDS.any { it in ql }
+            return if (wantsRecency) pool.firstOrNull { !it.declinedByUser } ?: pool.firstOrNull() else null
+        }
+
+        var bestItem: BridgedNotification? = null
+        var bestScore = 0
+        for (item in pool) {
+            val senderN = normalizeQueryText(item.sender)
+            val convN = normalizeQueryText(item.conversationTitle)
+            val appN = normalizeQueryText(item.appName)
+            val contentN = normalizeQueryText(item.content)
+            var matchedTokens = 0
+            var score = 0
+            for (tok in tokens) {
+                val matched = when {
+                    matchesAppAlias(item, tok) -> {
+                        score += 6
+                        true
+                    }
+                    tok.length <= 2 -> {
+                        val wr = Regex("\\b${Regex.escape(tok)}\\b")
+                        if (wr.containsMatchIn(appN) || wr.containsMatchIn(senderN) || wr.containsMatchIn(convN)) {
+                            score += 5
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    tok in senderN || tok in convN -> {
+                        score += 8
+                        true
+                    }
+                    tok in appN -> {
+                        score += 5
+                        true
+                    }
+                    tok in contentN -> {
+                        score += 2
+                        true
+                    }
+                    else -> false
+                }
+                if (matched) matchedTokens++
+            }
+            if (matchedTokens == 0) continue
+            if (tokens.size >= 2 && matchedTokens == tokens.size) score += 10
+            if (preferReplyable && item.canReply) score += 3
+            if (!item.declinedByUser) score += 1
+            if (score > bestScore) {
+                bestScore = score
+                bestItem = item
+            }
+        }
+        return bestItem
+    }
+
+    private fun normalizeQueryText(raw: String): String =
+        java.text.Normalizer.normalize(raw.trim().lowercase(), java.text.Normalizer.Form.NFD)
+            .replace(Regex("[\\u0300-\\u036f]"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
     internal fun matchesAppAlias(item: BridgedNotification, rawQuery: String): Boolean {
-        val q = rawQuery.trim().lowercase()
+        val q = normalizeQueryText(rawQuery)
         if (q.isEmpty()) return false
         val pkg = item.packageName.lowercase()
-        val app = item.appName.lowercase()
+        val app = normalizeQueryText(item.appName)
         if (app == q) return true
         val targetPackages = APP_ALIASES[q] ?: return false
         return pkg in targetPackages
@@ -315,7 +413,7 @@ object NotificationBridgeRepository {
         if (cleanReply.isEmpty()) {
             return Result.failure(IllegalArgumentException("La respuesta no puede estar vacía."))
         }
-        val item = findNotification(notificationId)
+        val item = findNotification(notificationId, preferReplyable = true)
             ?: return Result.failure(IllegalStateException("No encontré esa notificación activa."))
         val handles = runtimeHandles[item.id]
             ?: return Result.failure(IllegalStateException("La notificación ya expiró o fue cerrada."))
@@ -643,13 +741,34 @@ object NotificationBridgeRepository {
         "com.microsoft.office.outlook" to "Outlook",
     )
 
+    private val QUERY_STOPWORDS = setOf(
+        "de", "del", "en", "el", "la", "los", "las", "al", "a", "por", "para", "un", "una", "unos",
+        "unas", "mi", "mis", "tu", "tus", "su", "sus", "mensaje", "mensajes", "notificacion",
+        "notificaciones", "aviso", "avisos", "chat", "chats", "comentario", "comentarios",
+        "respuesta", "ultimo", "ultima", "reciente", "nuevo", "nueva", "app",
+    )
+
+    private val RECENCY_QUERY_WORDS = listOf("ultimo", "ultima", "reciente", "mensaje", "notificacion", "aviso", "chat")
+
     private val APP_ALIASES: Map<String, Set<String>> = mapOf(
         "wa" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "wsp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "wpp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "wasap" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "wasapp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "guasap" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "guasa" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "whatsap" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "whatssap" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "whats" to setOf("com.whatsapp", "com.whatsapp.w4b"),
         "whatsapp" to setOf("com.whatsapp", "com.whatsapp.w4b"),
+        "w4b" to setOf("com.whatsapp.w4b"),
+        "whatsapp business" to setOf("com.whatsapp.w4b"),
         "tg" to setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus"),
         "telegram" to setOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus"),
         "x" to setOf("com.twitter.android"),
         "twitter" to setOf("com.twitter.android"),
+        "x/twitter" to setOf("com.twitter.android"),
         "tt" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"),
         "tiktok" to setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill", "com.zhiliaoapp.musically.go"),
         "yt" to setOf("com.google.android.youtube", "com.google.android.apps.youtube.creator"),

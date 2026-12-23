@@ -40,7 +40,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Extension
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.TouchApp
@@ -74,6 +77,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -101,6 +106,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.avatar3d.availableAvatarPersonas
+import com.example.capabilities.config.MurSelfCareEngine
+import com.example.capabilities.config.PowerProfile
 import com.example.capabilities.providers.ModelSlots
 import com.example.capabilities.providers.ProviderDef
 import com.example.domain.AvatarPersona
@@ -212,6 +219,19 @@ fun ControlPanel(
     onToggleStudioSensors: () -> Unit = {},
     githubUpdateAvailableVersion: String? = null,
     currentAppVersion: String = com.example.BuildConfig.VERSION_NAME,
+    autonomousManagementEnabled: Boolean = true,
+    accessibleCareMode: Boolean = false,
+    powerProfile: String = "auto",
+    effectivePowerProfile: String = "balanced",
+    speechSpeedScale: Float = 1.0f,
+    subtitleSizeScale: Float = 1.0f,
+    resourceStatusText: String = "",
+    onToggleAutonomousManagement: (Boolean) -> Unit = {},
+    onToggleAccessibleCareMode: (Boolean) -> Unit = {},
+    onSelectPowerProfile: (String) -> Unit = {},
+    onSpeechSpeedChange: (Float) -> Unit = {},
+    onSubtitleScaleChange: (Float) -> Unit = {},
+    onOptimizeResourcesNow: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var activeTab by remember { mutableStateOf(initialTab) }
@@ -361,6 +381,19 @@ fun ControlPanel(
                             onRemoveCustomAvatar = onRemoveCustomAvatar,
                             onToggleTvMode = onToggleTvMode,
                             onReset = onReset,
+                            autonomousManagementEnabled = autonomousManagementEnabled,
+                            accessibleCareMode = accessibleCareMode,
+                            powerProfile = powerProfile,
+                            effectivePowerProfile = effectivePowerProfile,
+                            speechSpeedScale = speechSpeedScale,
+                            subtitleSizeScale = subtitleSizeScale,
+                            resourceStatusText = resourceStatusText,
+                            onToggleAutonomousManagement = onToggleAutonomousManagement,
+                            onToggleAccessibleCareMode = onToggleAccessibleCareMode,
+                            onSelectPowerProfile = onSelectPowerProfile,
+                            onSpeechSpeedChange = onSpeechSpeedChange,
+                            onSubtitleScaleChange = onSubtitleScaleChange,
+                            onOptimizeResourcesNow = onOptimizeResourcesNow,
                         )
 
                         PanelTab.MODEL -> ModelConfigTab(
@@ -527,6 +560,19 @@ private fun StudioTab(
     onRemoveCustomAvatar: () -> Unit,
     onToggleTvMode: () -> Unit,
     onReset: () -> Unit,
+    autonomousManagementEnabled: Boolean = true,
+    accessibleCareMode: Boolean = false,
+    powerProfile: String = "auto",
+    effectivePowerProfile: String = "balanced",
+    speechSpeedScale: Float = 1.0f,
+    subtitleSizeScale: Float = 1.0f,
+    resourceStatusText: String = "",
+    onToggleAutonomousManagement: (Boolean) -> Unit = {},
+    onToggleAccessibleCareMode: (Boolean) -> Unit = {},
+    onSelectPowerProfile: (String) -> Unit = {},
+    onSpeechSpeedChange: (Float) -> Unit = {},
+    onSubtitleScaleChange: (Float) -> Unit = {},
+    onOptimizeResourcesNow: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val availableAvatars = remember(context) { availableAvatarPersonas(context) }
@@ -775,7 +821,129 @@ private fun StudioTab(
             }
         }
 
-        // 3) Sesión: modo TV y reinicio
+        // 3) Autogestión de recursos y Modo sencillo / Lectura fácil
+        SettingsSection(
+            title = stringResource(R.string.self_care_section_title),
+            subtitle = stringResource(R.string.self_care_section_subtitle),
+            icon = Icons.Filled.AutoAwesome,
+            accent = Aqua,
+            testTag = "studio_section_self_care",
+        ) {
+            if (resourceStatusText.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Aqua.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, Aqua.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = resourceStatusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Bone,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    )
+                }
+            }
+
+            SelfCareSwitchRow(
+                title = stringResource(R.string.self_care_autonomous_title),
+                subtitle = stringResource(R.string.self_care_autonomous_desc),
+                checked = autonomousManagementEnabled,
+                onCheckedChange = onToggleAutonomousManagement,
+                testTag = "toggle_autonomous_management",
+            )
+
+            SelfCareSwitchRow(
+                title = stringResource(R.string.self_care_easy_mode_title),
+                subtitle = stringResource(R.string.self_care_easy_mode_desc),
+                checked = accessibleCareMode,
+                onCheckedChange = onToggleAccessibleCareMode,
+                testTag = "toggle_accessible_care_mode",
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "${stringResource(R.string.self_care_power_label)} (${PowerProfile.fromId(effectivePowerProfile).labelEs})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Bone,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Line, RoundedCornerShape(12.dp))
+                        .background(Ink2.copy(alpha = 0.72f))
+                        .padding(3.dp),
+                ) {
+                    PowerProfile.entries.forEach { profile ->
+                        val selected = profile.id == powerProfile
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) Aqua.copy(alpha = 0.24f) else Color.Transparent)
+                                .clickable { onSelectPowerProfile(profile.id) }
+                                .testTag("power_profile_${profile.id}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = if (profile == PowerProfile.AUTO) "Auto" else profile.labelEs,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) Bone else Muted,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SelfCareStepperTile(
+                    label = stringResource(R.string.self_care_voice_speed),
+                    valueText = "${(speechSpeedScale * 100f).roundToInt()}%",
+                    canDecrease = speechSpeedScale > MurSelfCareEngine.MIN_SPEECH_SPEED + 0.02f,
+                    canIncrease = speechSpeedScale < (if (accessibleCareMode) MurSelfCareEngine.ACCESSIBLE_SPEECH_SPEED_CEILING else MurSelfCareEngine.MAX_SPEECH_SPEED) - 0.02f,
+                    onDecrease = { onSpeechSpeedChange((speechSpeedScale - 0.05f).coerceIn(MurSelfCareEngine.MIN_SPEECH_SPEED, MurSelfCareEngine.MAX_SPEECH_SPEED)) },
+                    onIncrease = { onSpeechSpeedChange((speechSpeedScale + 0.05f).coerceIn(MurSelfCareEngine.MIN_SPEECH_SPEED, MurSelfCareEngine.MAX_SPEECH_SPEED)) },
+                    testTagPrefix = "speech_speed",
+                    modifier = Modifier.weight(1f),
+                )
+                SelfCareStepperTile(
+                    label = stringResource(R.string.self_care_subtitle_size),
+                    valueText = "${(subtitleSizeScale * 100f).roundToInt()}%",
+                    canDecrease = subtitleSizeScale > (if (accessibleCareMode) MurSelfCareEngine.ACCESSIBLE_SUBTITLE_SCALE_FLOOR else MurSelfCareEngine.MIN_SUBTITLE_SCALE) + 0.02f,
+                    canIncrease = subtitleSizeScale < MurSelfCareEngine.MAX_SUBTITLE_SCALE - 0.02f,
+                    onDecrease = { onSubtitleScaleChange((subtitleSizeScale - 0.08f).coerceIn(MurSelfCareEngine.MIN_SUBTITLE_SCALE, MurSelfCareEngine.MAX_SUBTITLE_SCALE)) },
+                    onIncrease = { onSubtitleScaleChange((subtitleSizeScale + 0.08f).coerceIn(MurSelfCareEngine.MIN_SUBTITLE_SCALE, MurSelfCareEngine.MAX_SUBTITLE_SCALE)) },
+                    testTagPrefix = "subtitle_scale",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            OutlinedButton(
+                onClick = onOptimizeResourcesNow,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Aqua.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Aqua),
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("optimize_resources_button"),
+            ) {
+                Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp), tint = Aqua)
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.self_care_optimize_now), fontSize = 13.sp, maxLines = 1)
+            }
+        }
+
+        // 4) Sesión: modo TV y reinicio
         SettingsSection(
             title = "Sesión",
             subtitle = "Modo TV y reinicio de la conversación",
@@ -818,6 +986,117 @@ private fun StudioTab(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.btn_reset), fontSize = 12.sp, maxLines = 1)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelfCareSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, if (checked) Aqua.copy(alpha = 0.45f) else Line, RoundedCornerShape(12.dp))
+            .background(Ink2.copy(alpha = 0.65f))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = Bone,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Ink2,
+                checkedTrackColor = Aqua,
+                uncheckedThumbColor = Muted,
+                uncheckedTrackColor = Ink2,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun SelfCareStepperTile(
+    label: String,
+    valueText: String,
+    canDecrease: Boolean,
+    canIncrease: Boolean,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    testTagPrefix: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, Line, RoundedCornerShape(12.dp))
+            .background(Ink2.copy(alpha = 0.65f))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            IconButton(
+                onClick = onDecrease,
+                enabled = canDecrease,
+                modifier = Modifier.testTag("${testTagPrefix}_dec"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Remove,
+                    contentDescription = "Reducir $label",
+                    tint = if (canDecrease) Bone else Muted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelMedium,
+                color = Bone,
+                fontWeight = FontWeight.SemiBold,
+            )
+            IconButton(
+                onClick = onIncrease,
+                enabled = canIncrease,
+                modifier = Modifier.testTag("${testTagPrefix}_inc"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = "Aumentar $label",
+                    tint = if (canIncrease) Bone else Muted.copy(alpha = 0.35f),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }

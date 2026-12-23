@@ -57,6 +57,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.Aqua
 import com.example.ui.theme.Bone
 import com.example.ui.theme.CopperHot
@@ -82,6 +85,7 @@ private const val PARTICLES = 12
 @Composable
 fun HologramStage(
     enabled: Boolean,
+    animationsEnabled: Boolean = true,
     onOpenPc: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -113,42 +117,59 @@ fun HologramStage(
         exit = fadeOut(tween(450)) + scaleOut(tween(400), targetScale = 0.95f),
         modifier = modifier,
     ) {
-        HologramPanel(session = session, onOpenPc = onOpenPc)
+        HologramPanel(
+            session = session,
+            animationsEnabled = animationsEnabled,
+            onOpenPc = onOpenPc,
+        )
     }
 }
 
 @Composable
 private fun HologramPanel(
     session: HologramSession,
+    animationsEnabled: Boolean,
     onOpenPc: () -> Unit,
 ) {
     val density = LocalDensity.current
-
-    // Parpadeo de proyección: ruido suave + bajones ocasionales de señal.
-    var flicker by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            flicker = if (Random.nextInt(24) == 0) {
-                0.55f + Random.nextFloat() * 0.15f
-            } else {
-                0.84f + Random.nextFloat() * 0.16f
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE -> isResumed = false
+                else -> Unit
             }
-            delay(72)
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // Ticks globales: partículas, banda de barrido y onda de toque.
+    var flicker by remember { mutableFloatStateOf(0.95f) }
     var tick by remember { mutableFloatStateOf(0f) }
     var ripple by remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(animationsEnabled, isResumed) {
+        if (!animationsEnabled || !isResumed) {
+            flicker = 0.94f
+            ripple = 1f
+            return@LaunchedEffect
+        }
         while (true) {
-            tick += 0.035f
-            if (ripple < 1f) ripple = (ripple + 0.055f).coerceAtMost(1f)
-            delay(34)
+            flicker = if (Random.nextInt(18) == 0) {
+                0.62f + Random.nextFloat() * 0.14f
+            } else {
+                0.86f + Random.nextFloat() * 0.14f
+            }
+            tick += 0.065f
+            if (ripple < 1f) ripple = (ripple + 0.11f).coerceAtMost(1f)
+            delay(68)
         }
     }
-    LaunchedEffect(session.eventCount) {
-        if (session.eventCount > 0) ripple = 0f
+    LaunchedEffect(session.eventCount, animationsEnabled) {
+        if (session.eventCount > 0 && animationsEnabled) ripple = 0f
     }
 
     // Teclado holográfico: se enciende con cada pulsación de MUR.

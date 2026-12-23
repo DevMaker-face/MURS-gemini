@@ -123,4 +123,49 @@ object ComplexityClassifier {
             ("no se pudo" in lower && "archivo" in lower) ||
             "cancelado por tiempo" in lower
     }
+
+    /**
+     * Autogenera puntos de aceptación de resultados verificables según el objetivo y el rol del sub-agente,
+     * garantizando que las tareas largas tengan hitos claros y no se pierdan ante desconexiones.
+     */
+    fun generateAcceptanceCheckpoints(goal: String, role: SubAgentRole = SubAgentRole.GENERAL): List<String> {
+        val clean = goal.trim()
+        val lower = clean.lowercase()
+        val checkpoints = mutableListOf<String>()
+
+        // 1. Integridad técnica
+        checkpoints += "Ejecución sin errores técnicos críticos, excepciones de red o bloqueos de sintaxis."
+
+        // 2. Criterios según especialidad
+        when (role) {
+            SubAgentRole.CODER -> {
+                checkpoints += "Código o script generado con lógica completa y sintaxis verificada."
+                if ("archivo" in lower || "guardar" in lower || "crear" in lower || "script" in lower || "directorio" in lower) {
+                    checkpoints += "Archivos creados o modificados en el workspace con contenido íntegro."
+                }
+            }
+            SubAgentRole.RESEARCHER -> {
+                checkpoints += "Extracción y verificación de datos o fuentes confiables sobre el tema."
+                checkpoints += "Estructuración de hallazgos con detalles precisos y referencias contrastadas."
+            }
+            SubAgentRole.WRITER -> {
+                checkpoints += "Redacción completa y coherente ajustada al formato y tono solicitado."
+                checkpoints += "Documento entregado sin omisiones ni marcadores incompletos."
+            }
+            SubAgentRole.GENERAL -> {
+                if ("archivo" in lower || "descarga" in lower || "guarda" in lower) {
+                    checkpoints += "Artefactos generados guardados en almacenamiento local persistente."
+                }
+                if ("busca" in lower || "investiga" in lower || "consulta" in lower) {
+                    checkpoints += "Datos o información recopilada verificada contra fuentes."
+                }
+                checkpoints += "Cumplimiento integral del objetivo solicitado por el usuario."
+            }
+        }
+
+        // 3. Verificación de resultado final accionable
+        checkpoints += "Resumen claro, accionable y verificable de la tarea finalizada."
+
+        return checkpoints.distinct()
+    }
 }

@@ -271,4 +271,95 @@ class NotificationBridgeCompatibilityTest {
         assertFalse("Should not trigger on 'examen'", "notifications_reply" in unrelated)
         assertNotNull(unrelated)
     }
+
+    @Test
+    fun colloquialPhrasesTriggerActionGroundingAndMessagingTools() {
+        val phrases = listOf(
+            "Dile a Ana que ya voy",
+            "Mándale un wsp a Carlos que llego tarde",
+            "Escríbele por wasap que sí",
+            "Avísale por Telegram que gracias",
+            "Ponle en IG que qué bueno",
+            "Dile en X que lo reviso hoy",
+            "Qué me escribió mamá",
+        )
+        phrases.forEach { text ->
+            assertTrue(
+                "ActionGroundingVerifier should treat as action: $text",
+                com.example.capabilities.agent.ActionGroundingVerifier.looksLikeActionRequest(text),
+            )
+            val subset = MurTools.fastToolSubsetNames(text)
+            assertTrue("fastToolSubsetNames missing notifications_reply for: $text", "notifications_reply" in subset)
+            assertTrue("fastToolSubsetNames missing notifications_list for: $text", "notifications_list" in subset)
+        }
+    }
+
+    @Test
+    fun activeSenderMentionUnlocksNotificationToolsEvenWithoutAppKeyword() {
+        val anaMsg = sampleNotification(
+            id = "n_ana",
+            pkg = "com.whatsapp",
+            appName = "WhatsApp",
+            sender = "Valeria",
+            content = "¿Pasas hoy?",
+            isWhatsApp = true,
+        )
+        NotificationBridgeRepository.publishFromListener(anaMsg, NotificationRuntimeHandles(anaMsg.sbnKey), emitIncomingEvent = false)
+
+        val subset = MurTools.fastToolSubsetNames("avísale a Valeria en 5 minutos")
+        assertTrue("Expected notifications_reply when active sender is mentioned", "notifications_reply" in subset)
+    }
+
+    @Test
+    fun findNotificationResolvesCompoundQueriesAndPrefersReplyable() {
+        val promo = sampleNotification(
+            id = "n_tt_promo",
+            pkg = "com.zhiliaoapp.musically",
+            appName = "TikTok",
+            sender = "TikTok",
+            content = "Nuevo video en tendencia",
+            canReply = false,
+        )
+        val dm = sampleNotification(
+            id = "n_tt_dm",
+            pkg = "com.zhiliaoapp.musically",
+            appName = "TikTok",
+            sender = "Lucas",
+            content = "¿Viste esto?",
+            canReply = true,
+        )
+        val wa = sampleNotification(
+            id = "n_wa_ana",
+            pkg = "com.whatsapp",
+            appName = "WhatsApp",
+            sender = "Ana María",
+            content = "Avísame al salir",
+            isWhatsApp = true,
+            canReply = true,
+        )
+        NotificationBridgeRepository.publishFromListener(promo, NotificationRuntimeHandles(promo.sbnKey), emitIncomingEvent = false)
+        NotificationBridgeRepository.publishFromListener(dm, NotificationRuntimeHandles(dm.sbnKey), emitIncomingEvent = false)
+        NotificationBridgeRepository.publishFromListener(wa, NotificationRuntimeHandles(wa.sbnKey), emitIncomingEvent = false)
+
+        assertEquals("n_tt_dm", NotificationBridgeRepository.findNotification("tiktok", preferReplyable = true)?.id)
+        assertEquals("n_wa_ana", NotificationBridgeRepository.findNotification("WhatsApp de Ana", preferReplyable = true)?.id)
+        assertEquals("n_wa_ana", NotificationBridgeRepository.findNotification("wsp de Ana")?.id)
+        assertEquals("n_wa_ana", NotificationBridgeRepository.findNotification("el último whatsapp", preferReplyable = true)?.id)
+    }
+
+    @Test
+    fun userLearningEngineDoesNotSwallowExplicitReplyOrders() {
+        assertNull(
+            com.example.domain.UserLearningEngine.classifyNotificationDecision(
+                userText = "Sí, dile que llego en 10 minutos",
+                activeOfferSender = "Ana",
+            ),
+        )
+        assertNull(
+            com.example.domain.UserLearningEngine.classifyNotificationDecision(
+                userText = "No la leas, respóndele que luego",
+                activeOfferSender = "Ana",
+            ),
+        )
+    }
 }

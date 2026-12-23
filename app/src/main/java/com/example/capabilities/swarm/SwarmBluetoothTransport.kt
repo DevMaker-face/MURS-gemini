@@ -215,6 +215,8 @@ class SwarmBluetoothTransport(
 
     @Volatile
     private var running = false
+    @Volatile
+    private var lowPowerMode = false
     private var rfcommServer: BluetoothServerSocket? = null
     private var l2capServer: BluetoothServerSocket? = null
     private var l2capPsm: Int = 0
@@ -223,6 +225,21 @@ class SwarmBluetoothTransport(
     private var scanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
     private var reconnectJob: Job? = null
+
+    @SuppressLint("MissingPermission")
+    fun setLowPowerMode(lowPower: Boolean) {
+        if (lowPowerMode == lowPower) return
+        lowPowerMode = lowPower
+        if (!running) return
+        val adapter = SwarmBtPermissions.adapter(appContext) ?: return
+        if (!adapter.isEnabled || !SwarmBtPermissions.hasAllPermissions(appContext)) return
+        runCatching { advertiseCallback?.let { advertiser?.stopAdvertising(it) } }
+        advertiseCallback = null
+        runCatching { scanCallback?.let { scanner?.stopScan(it) } }
+        scanCallback = null
+        startBleAdvertising(adapter, identityProvider())
+        startBleScanning(adapter)
+    }
 
     fun start() {
         synchronized(lock) {
@@ -288,7 +305,7 @@ class SwarmBluetoothTransport(
         // 5) Reintento periódico hacia pares ya conocidos con dirección BT guardada.
         reconnectJob = scope.launch {
             while (currentCoroutineContext().isActive && running) {
-                delay(12_000L)
+                delay(if (lowPowerMode) 35_000L else 14_000L)
                 probeKnownBluetoothPeers(adapter)
             }
         }
@@ -301,9 +318,17 @@ class SwarmBluetoothTransport(
         val adv = adapter.bluetoothLeAdvertiser ?: return
         advertiser = adv
         val beaconBytes = runCatching { SwarmBtBeaconCodec.encode(own.card, l2capPsm) }.getOrNull() ?: return
+        val advMode = if (lowPowerMode) {
+            AdvertiseSettings.ADVERTISE_MODE_LOW_POWER
+        } else {
+            AdvertiseSettings.ADVERTISE_MODE_BALANCED
+        }
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
+            .setAdvertiseMode(advMode)
+            .setTxPowerLevel(
+                if (lowPowerMode) AdvertiseSettings.ADVERTISE_TX_POWER_LOW
+                else AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM,
+            )
             .setConnectable(true)
             .build()
         val data = AdvertiseData.Builder()
@@ -339,7 +364,10 @@ class SwarmBluetoothTransport(
             ScanFilter.Builder().setServiceUuid(MUR_SWARM_BLE_SERVICE_UUID).build(),
         )
         val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+            .setScanMode(
+                if (lowPowerMode) ScanSettings.SCAN_MODE_LOW_POWER
+                else ScanSettings.SCAN_MODE_BALANCED,
+            )
             .build()
         val cb = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {

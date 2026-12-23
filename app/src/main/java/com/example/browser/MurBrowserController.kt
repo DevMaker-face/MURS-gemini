@@ -1,42 +1,59 @@
 package com.example.browser
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.MutableContextWrapper
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.Message
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import kotlin.coroutines.resume
 
@@ -68,6 +85,13 @@ data class EmailDraft(
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
+data class BrowserTabSummary(
+    val id: String,
+    val title: String = "Nueva pestaña",
+    val url: String = "https://www.google.com",
+    val active: Boolean = false,
+)
+
 data class BrowserState(
     val visible: Boolean = false,
     val displayMode: BrowserDisplayMode = BrowserDisplayMode.MUR_STUDIO,
@@ -76,6 +100,7 @@ data class BrowserState(
     val url: String = "https://www.google.com",
     val title: String = "Navegador",
     val isLoading: Boolean = false,
+    val progress: Int = 0,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val isVideoActive: Boolean = false,
@@ -88,6 +113,20 @@ data class BrowserState(
     /** Motivo por el que la persona tiene el control del navegador (hand_over). */
     val handOverReason: String = "",
     val handOverSinceMs: Long = 0,
+    /** Modo escritorio (UA Desktop Linux/Chrome). */
+    val desktopMode: Boolean = false,
+    /** Pestañas abiertas en el navegador estándar. */
+    val tabs: List<BrowserTabSummary> = emptyList(),
+    val activeTabId: String = "",
+    /** Ventana emergente activa (OAuth Google, LinkedIn, Apple, Microsoft, Meta, etc.). */
+    val hasPopupWindow: Boolean = false,
+    val popupUrl: String = "",
+    val popupTitle: String = "",
+    /** Solicitud pendiente de selector de archivos (`input type="file"`). */
+    val fileChooserRequestId: Long = 0L,
+    /** Búsqueda dentro de la página activa. */
+    val findMatchesCurrent: Int = 0,
+    val findMatchesTotal: Int = 0,
 )
 
 data class VideoPlaybackTelemetry(
@@ -113,14 +152,36 @@ data class VideoPlaybackTelemetry(
 class MurBrowserController(
     private val context: Context,
 ) {
+    private data class BrowserTab(
+        val id: String,
+        var webView: WebView,
+        var url: String = DEFAULT_HOME_URL,
+        var title: String = "Navegador",
+        var desktopMode: Boolean = false,
+    )
+
     private val _state = MutableStateFlow(BrowserState())
     val state: StateFlow<BrowserState> = _state.asStateFlow()
 
+    var onToastMessage: ((String) -> Unit)? = null
+
     private val json = Json { ignoreUnknownKeys = true }
     private val webContextWrapper = MutableContextWrapper(context.applicationContext)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val tabs = mutableListOf<BrowserTab>()
+    private var activeTabIndex: Int = -1
+    private var tabCounter: Int = 0
     private var webView: WebView? = null
+    private var popupWebView: WebView? = null
     private var pendingLoad: CompletableDeferred<Unit>? = null
+
+    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+    private var pendingFileParams: WebChromeClient.FileChooserParams? = null
+    private var fileChooserCounter: Long = 0L
+
+    /** Última URL válida cuando el WebView se libera por ahorro de RAM en 2º plano. */
+    private var suspendedUrlToRestore: String? = null
 
     fun show(
         displayMode: BrowserDisplayMode = BrowserDisplayMode.USER_SHEET,
@@ -145,6 +206,7 @@ class MurBrowserController(
     }
 
     fun hide() {
+        closePopupWindow()
         webView?.let { wv ->
             runCatching {
                 wv.post {
@@ -154,9 +216,12 @@ class MurBrowserController(
                             null,
                         )
                     }
+                    runCatching { wv.onPause() }
+                    runCatching { wv.pauseTimers() }
                 }
             }
         }
+        flushCookiesAsync()
         _state.update {
             it.copy(
                 visible = false,
@@ -165,6 +230,33 @@ class MurBrowserController(
                 isAdPlaying = false,
                 studioMode = StudioWorkspaceMode.WEB,
             )
+        }
+    }
+
+    fun onAppBackgrounded() {
+        webView?.let { wv ->
+            wv.post {
+                runCatching { wv.onPause() }
+                runCatching { wv.pauseTimers() }
+            }
+        }
+        popupWebView?.let { pwv ->
+            pwv.post { runCatching { pwv.onPause() } }
+        }
+        flushCookiesAsync()
+    }
+
+    fun onAppForegrounded() {
+        if (_state.value.visible) {
+            webView?.let { wv ->
+                wv.post {
+                    runCatching { wv.onResume() }
+                    runCatching { wv.resumeTimers() }
+                }
+            }
+            popupWebView?.let { pwv ->
+                pwv.post { runCatching { pwv.onResume() } }
+            }
         }
     }
 
@@ -203,48 +295,181 @@ class MurBrowserController(
             existing.resumeTimers()
             return@withContext existing
         }
+
+        val initialUrl = suspendedUrlToRestore
+            ?.takeIf { it.isNotBlank() }
+            ?: _state.value.url.takeIf { it.isNotBlank() && it != DEFAULT_HOME_URL }
+        suspendedUrlToRestore = null
+
+        val tabId = "tab_${++tabCounter}"
+        val wv = createConfiguredWebView(
+            tabId = tabId,
+            desktopMode = _state.value.desktopMode,
+            isPopup = false,
+        )
+        val tab = BrowserTab(
+            id = tabId,
+            webView = wv,
+            url = initialUrl ?: DEFAULT_HOME_URL,
+            title = "Navegador",
+            desktopMode = _state.value.desktopMode,
+        )
+        tabs.clear()
+        tabs += tab
+        activeTabIndex = 0
+        webView = wv
+        syncTabSummaries()
+        if (!initialUrl.isNullOrBlank()) {
+            wv.loadUrl(initialUrl)
+        }
+        wv
+    }
+
+    fun currentPopupWebView(): WebView? = popupWebView
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createConfiguredWebView(
+        tabId: String,
+        desktopMode: Boolean,
+        isPopup: Boolean,
+    ): WebView {
         runCatching { WebView.enableSlowWholeDocumentDraw() }
-        android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-        val wv = WebView(webContextWrapper).apply {
+        val cm = CookieManager.getInstance()
+        runCatching { cm.setAcceptCookie(true) }
+
+        return WebView(webContextWrapper).apply {
             setLayerType(View.LAYER_TYPE_NONE, null)
             setBackgroundColor(android.graphics.Color.WHITE)
             isFocusable = true
             isFocusableInTouchMode = true
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.offscreenPreRaster = true
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-            settings.setSupportZoom(true)
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            // Strip "; wv" token so YouTube mobile serves the full HTML5 player instead of app-redirect prompts.
-            runCatching {
-                val defaultUa = settings.userAgentString.orEmpty()
-                if ("; wv" in defaultUa) {
-                    settings.userAgentString = defaultUa.replace("; wv", "").replace("  ", " ")
+            configureStandardWebSettings(this, desktopMode = desktopMode)
+            runCatching { cm.setAcceptThirdPartyCookies(this, true) }
+
+            setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+                if (!isPopup && isDoneCounting) {
+                    _state.update {
+                        it.copy(
+                            findMatchesCurrent = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0,
+                            findMatchesTotal = numberOfMatches,
+                        )
+                    }
                 }
+            }
+
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                enqueueBrowserDownload(
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType,
+                )
             }
 
             webChromeClient = object : WebChromeClient() {
                 override fun onReceivedTitle(view: WebView?, title: String?) {
                     val clean = title?.trim().orEmpty()
-                    if (clean.isNotEmpty()) {
-                        _state.update { it.copy(title = clean) }
+                    if (clean.isEmpty()) return
+                    if (isPopup) {
+                        _state.update { it.copy(popupTitle = clean) }
+                    } else {
+                        tabs.firstOrNull { it.id == tabId }?.title = clean
+                        if (isCurrentTab(tabId)) {
+                            _state.update { it.copy(title = clean) }
+                        }
+                        syncTabSummaries()
                     }
                 }
 
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (!isPopup && isCurrentTab(tabId)) {
+                        _state.update {
+                            it.copy(
+                                progress = newProgress.coerceIn(0, 100),
+                                isLoading = newProgress < 96,
+                            )
+                        }
+                    }
                     if (newProgress >= 95) {
-                        _state.update { it.copy(isLoading = false) }
                         view?.invalidate()
                     }
                 }
 
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: Message?,
+                ): Boolean {
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                    closePopupWindowInternal(destroyView = true)
+                    val pop = createConfiguredWebView(
+                        tabId = "${tabId}_popup",
+                        desktopMode = _state.value.desktopMode,
+                        isPopup = true,
+                    )
+                    popupWebView = pop
+                    _state.update {
+                        it.copy(
+                            hasPopupWindow = true,
+                            popupUrl = "",
+                            popupTitle = "Inicio de sesión",
+                        )
+                    }
+                    transport.webView = pop
+                    resultMsg.sendToTarget()
+                    return true
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    if (isPopup || window === popupWebView) {
+                        closePopupWindow()
+                    }
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                ): Boolean {
+                    pendingFileCallback?.onReceiveValue(null)
+                    pendingFileCallback = filePathCallback
+                    pendingFileParams = fileChooserParams
+                    val nextReqId = ++fileChooserCounter
+                    _state.update { it.copy(fileChooserRequestId = nextReqId) }
+                    return true
+                }
+
+                override fun onPermissionRequest(request: PermissionRequest?) {
+                    if (request == null) return
+                    val granted = mutableListOf<String>()
+                    request.resources.orEmpty().forEach { res ->
+                        when (res) {
+                            PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> granted += res
+                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                                if (hasRuntimePermission(Manifest.permission.RECORD_AUDIO)) granted += res
+                            }
+                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                                if (hasRuntimePermission(Manifest.permission.CAMERA)) granted += res
+                            }
+                        }
+                    }
+                    if (granted.isNotEmpty()) {
+                        request.grant(granted.toTypedArray())
+                    } else {
+                        request.deny()
+                    }
+                }
+
+                override fun onGeolocationPermissionsShowPrompt(
+                    origin: String?,
+                    callback: GeolocationPermissions.Callback?,
+                ) {
+                    val allowed = hasRuntimePermission(Manifest.permission.ACCESS_FINE_LOCATION) ||
+                        hasRuntimePermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    callback?.invoke(origin, allowed, false)
+                }
+
                 override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    // Video fullscreen fallback inside studio view
                     callback?.onCustomViewHidden()
                 }
 
@@ -257,42 +482,66 @@ class MurBrowserController(
                     request: WebResourceRequest?,
                 ): Boolean {
                     val uri = request?.url ?: return false
-                    val scheme = uri.scheme?.lowercase().orEmpty()
-                    if (scheme == "http" || scheme == "https" || scheme == "about") {
-                        return false
-                    }
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                    }
-                    return true
+                    return handleNavigationUri(view, uri)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    _state.update {
-                        it.copy(
-                            url = url ?: it.url,
-                            isLoading = true,
-                            canGoBack = view?.canGoBack() ?: it.canGoBack,
-                            canGoForward = view?.canGoForward() ?: it.canGoForward,
-                        )
+                    val cleanUrl = url.orEmpty()
+                    if (isPopup) {
+                        _state.update { it.copy(popupUrl = cleanUrl) }
+                        return
                     }
+                    if (cleanUrl.isNotBlank()) {
+                        tabs.firstOrNull { it.id == tabId }?.url = cleanUrl
+                    }
+                    if (isCurrentTab(tabId)) {
+                        _state.update {
+                            it.copy(
+                                url = cleanUrl.ifBlank { it.url },
+                                isLoading = true,
+                                progress = 10,
+                                canGoBack = view?.canGoBack() ?: it.canGoBack,
+                                canGoForward = view?.canGoForward() ?: it.canGoForward,
+                            )
+                        }
+                    }
+                    syncTabSummaries()
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    _state.update {
-                        it.copy(
-                            url = url ?: it.url,
-                            title = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.title,
-                            isLoading = false,
-                            canGoBack = view?.canGoBack() ?: false,
-                            canGoForward = view?.canGoForward() ?: false,
-                        )
+                    val cleanUrl = url.orEmpty()
+                    if (isPopup) {
+                        _state.update {
+                            it.copy(
+                                popupUrl = cleanUrl.ifBlank { it.popupUrl },
+                                popupTitle = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.popupTitle,
+                            )
+                        }
+                        flushCookiesAsync()
+                        return
                     }
+                    val tab = tabs.firstOrNull { it.id == tabId }
+                    if (tab != null) {
+                        if (cleanUrl.isNotBlank()) tab.url = cleanUrl
+                        val t = view?.title?.trim().orEmpty()
+                        if (t.isNotBlank()) tab.title = t
+                    }
+                    if (isCurrentTab(tabId)) {
+                        _state.update {
+                            it.copy(
+                                url = cleanUrl.ifBlank { it.url },
+                                title = view?.title?.takeIf { t -> t.isNotBlank() } ?: it.title,
+                                isLoading = false,
+                                progress = 100,
+                                canGoBack = view?.canGoBack() ?: false,
+                                canGoForward = view?.canGoForward() ?: false,
+                            )
+                        }
+                    }
+                    syncTabSummaries()
                     view?.evaluateJavascript(AD_SKIP_JS, null)
                     view?.invalidate()
+                    flushCookiesAsync()
                     pendingLoad?.complete(Unit)
                     pendingLoad = null
                 }
@@ -304,7 +553,9 @@ class MurBrowserController(
                 ) {
                     if (request?.isForMainFrame == true) {
                         Log.w(TAG, "Main frame WebView error: ${error?.description}")
-                        _state.update { it.copy(isLoading = false) }
+                        if (!isPopup && isCurrentTab(tabId)) {
+                            _state.update { it.copy(isLoading = false) }
+                        }
                         pendingLoad?.complete(Unit)
                         pendingLoad = null
                     }
@@ -316,19 +567,56 @@ class MurBrowserController(
                 ): Boolean {
                     Log.w(TAG, "WebView render process gone (didCrash=${detail?.didCrash()}); resetting WebView")
                     (view?.parent as? ViewGroup)?.removeView(view)
+                    if (isPopup || popupWebView === view) {
+                        closePopupWindowInternal(destroyView = false)
+                        runCatching { view?.destroy() }
+                        return true
+                    }
+                    val crashedTab = tabs.firstOrNull { it.webView === view }
+                    if (crashedTab != null) {
+                        suspendedUrlToRestore = crashedTab.url
+                        tabs.remove(crashedTab)
+                    }
                     if (webView === view) {
                         webView = null
+                        activeTabIndex = -1
                     }
                     runCatching { view?.destroy() }
                     _state.update { it.copy(isLoading = false) }
+                    syncTabSummaries()
                     pendingLoad?.complete(Unit)
                     pendingLoad = null
                     return true
                 }
             }
         }
-        webView = wv
-        wv
+    }
+
+    private fun handleNavigationUri(view: WebView?, uri: Uri): Boolean {
+        val raw = uri.toString()
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data") {
+            return false
+        }
+        // Intent URIs from LinkedIn / X / Google / etc.: keep inside browser via S.browser_fallback_url first!
+        if (scheme == "intent") {
+            val fallback = extractIntentFallbackUrl(raw)
+            if (!fallback.isNullOrBlank()) {
+                view?.loadUrl(fallback)
+                return true
+            }
+        }
+        // Do not launch external Store apps when an inline OAuth flow tries market:// or Play redirects
+        if (scheme == "market") {
+            return true
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+        return true
     }
 
     fun attachToContainer(container: FrameLayout, wv: WebView) {
@@ -357,17 +645,182 @@ class MurBrowserController(
         wv.invalidate()
     }
 
+    fun attachPopupToContainer(container: FrameLayout, wv: WebView) {
+        attachToContainer(container, wv)
+    }
+
     fun releaseFromContainer(container: FrameLayout) {
         container.removeAllViews()
-        if (webView?.parent == null) {
+        if (webView?.parent == null && popupWebView?.parent == null) {
             webContextWrapper.baseContext = context.applicationContext
         }
     }
 
     fun releaseFromContainer(view: WebView) {
         (view.parent as? ViewGroup)?.removeView(view)
-        if (webView?.parent == null) {
+        if (webView?.parent == null && popupWebView?.parent == null) {
             webContextWrapper.baseContext = context.applicationContext
+        }
+    }
+
+    fun closePopupWindow() {
+        closePopupWindowInternal(destroyView = true)
+    }
+
+    private fun closePopupWindowInternal(destroyView: Boolean) {
+        val pop = popupWebView
+        popupWebView = null
+        if (pop != null) {
+            runCatching { (pop.parent as? ViewGroup)?.removeView(pop) }
+            if (destroyView) {
+                runCatching {
+                    pop.stopLoading()
+                    pop.destroy()
+                }
+            }
+        }
+        flushCookiesAsync()
+        _state.update {
+            it.copy(
+                hasPopupWindow = false,
+                popupUrl = "",
+                popupTitle = "",
+            )
+        }
+    }
+
+    fun createFileChooserIntent(): Intent? {
+        val params = pendingFileParams
+        return runCatching {
+            val base = params?.createIntent()
+            val multiple = params?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+            if (base != null) {
+                if (multiple) base.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                base
+            } else {
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                }
+            }
+        }.getOrNull()
+    }
+
+    fun completeFileChooser(uris: Array<Uri>?) {
+        val cb = pendingFileCallback
+        pendingFileCallback = null
+        pendingFileParams = null
+        runCatching { cb?.onReceiveValue(uris) }
+    }
+
+    suspend fun newTab(initialUrl: String = DEFAULT_HOME_URL): String {
+        val cleanUrl = normalizeTarget(initialUrl)
+        withContext(Dispatchers.Main) {
+            if (tabs.isEmpty()) {
+                acquireWebView()
+            }
+            if (tabs.size >= MAX_TABS) {
+                val dropIdx = if (activeTabIndex == 0) 1 else 0
+                val removed = tabs.removeAt(dropIdx)
+                runCatching {
+                    (removed.webView.parent as? ViewGroup)?.removeView(removed.webView)
+                    removed.webView.destroy()
+                }
+            }
+            val newId = "tab_${++tabCounter}"
+            val desktop = _state.value.desktopMode
+            val newWv = createConfiguredWebView(tabId = newId, desktopMode = desktop, isPopup = false)
+            val newTab = BrowserTab(
+                id = newId,
+                webView = newWv,
+                url = cleanUrl,
+                title = "Nueva pestaña",
+                desktopMode = desktop,
+            )
+            tabs += newTab
+            activateTabAt(tabs.lastIndex)
+            newWv.loadUrl(cleanUrl)
+        }
+        return "Nueva pestaña abierta en $cleanUrl"
+    }
+
+    suspend fun selectTab(tabId: String) {
+        withContext(Dispatchers.Main) {
+            val idx = tabs.indexOfFirst { it.id == tabId }
+            if (idx >= 0) {
+                closePopupWindowInternal(destroyView = true)
+                activateTabAt(idx)
+            }
+        }
+    }
+
+    suspend fun closeTab(tabId: String) {
+        withContext(Dispatchers.Main) {
+            val idx = tabs.indexOfFirst { it.id == tabId }
+            if (idx < 0) return@withContext
+            if (tabs.size == 1) {
+                val only = tabs.first()
+                only.url = DEFAULT_HOME_URL
+                only.title = "Navegador"
+                only.webView.loadUrl(DEFAULT_HOME_URL)
+                syncTabSummaries()
+                return@withContext
+            }
+            val removed = tabs.removeAt(idx)
+            runCatching {
+                (removed.webView.parent as? ViewGroup)?.removeView(removed.webView)
+                removed.webView.stopLoading()
+                removed.webView.destroy()
+            }
+            val nextIdx = (idx.coerceAtMost(tabs.lastIndex)).coerceAtLeast(0)
+            activateTabAt(nextIdx)
+        }
+    }
+
+    private fun activateTabAt(index: Int) {
+        if (index !in tabs.indices) return
+        tabs.forEachIndexed { i, tab ->
+            if (i != index) {
+                runCatching { tab.webView.onPause() }
+            }
+        }
+        activeTabIndex = index
+        val active = tabs[index]
+        webView = active.webView
+        active.webView.onResume()
+        active.webView.resumeTimers()
+        _state.update {
+            it.copy(
+                url = active.url,
+                title = active.title,
+                desktopMode = active.desktopMode,
+                canGoBack = active.webView.canGoBack(),
+                canGoForward = active.webView.canGoForward(),
+                activeTabId = active.id,
+            )
+        }
+        syncTabSummaries()
+    }
+
+    private fun isCurrentTab(tabId: String): Boolean =
+        tabs.getOrNull(activeTabIndex)?.id == tabId || tabs.isEmpty()
+
+    private fun syncTabSummaries() {
+        val activeId = tabs.getOrNull(activeTabIndex)?.id.orEmpty()
+        val summaries = tabs.map {
+            BrowserTabSummary(
+                id = it.id,
+                title = it.title.ifBlank { "Pestaña" },
+                url = it.url,
+                active = it.id == activeId,
+            )
+        }
+        _state.update {
+            it.copy(
+                tabs = summaries,
+                activeTabId = activeId,
+            )
         }
     }
 
@@ -390,7 +843,6 @@ class MurBrowserController(
                     isLoading = true,
                 )
             }
-            // Give the studio/sheet AndroidView host a moment to attach and measure so DOM queries see real bounds
             delay(120L)
         }
 
@@ -399,6 +851,7 @@ class MurBrowserController(
             pendingLoad?.cancel()
             pendingLoad = deferred
             val wv = acquireWebView()
+            tabs.getOrNull(activeTabIndex)?.url = targetUrl
             wv.loadUrl(targetUrl)
         }
 
@@ -410,14 +863,144 @@ class MurBrowserController(
     }
 
     suspend fun goBackUser(): Boolean = withContext(Dispatchers.Main) {
+        val pop = popupWebView
+        if (pop != null) {
+            if (pop.canGoBack()) {
+                pop.goBack()
+            } else {
+                closePopupWindow()
+            }
+            return@withContext true
+        }
         val wv = webView ?: return@withContext false
         if (!wv.canGoBack()) return@withContext false
         wv.goBack()
+        _state.update {
+            it.copy(
+                canGoBack = wv.canGoBack(),
+                canGoForward = wv.canGoForward(),
+            )
+        }
+        true
+    }
+
+    suspend fun goForwardUser(): Boolean = withContext(Dispatchers.Main) {
+        val pop = popupWebView
+        if (pop != null && pop.canGoForward()) {
+            pop.goForward()
+            return@withContext true
+        }
+        val wv = webView ?: return@withContext false
+        if (!wv.canGoForward()) return@withContext false
+        wv.goForward()
+        _state.update {
+            it.copy(
+                canGoBack = wv.canGoBack(),
+                canGoForward = wv.canGoForward(),
+            )
+        }
         true
     }
 
     suspend fun reloadUser() = withContext(Dispatchers.Main) {
+        popupWebView?.reload() ?: webView?.reload()
+    }
+
+    suspend fun setDesktopMode(enabled: Boolean) = withContext(Dispatchers.Main) {
+        _state.update { it.copy(desktopMode = enabled) }
+        val wv = webView ?: return@withContext
+        tabs.getOrNull(activeTabIndex)?.desktopMode = enabled
+        applyUserAgent(wv, enabled)
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = true
+        wv.reload()
+    }
+
+    suspend fun findInPage(query: String) = withContext(Dispatchers.Main) {
+        val wv = webView ?: return@withContext
+        val clean = query.trim()
+        if (clean.isEmpty()) {
+            wv.clearMatches()
+            _state.update { it.copy(findMatchesCurrent = 0, findMatchesTotal = 0) }
+        } else {
+            wv.findAllAsync(clean)
+        }
+    }
+
+    suspend fun findNext(forward: Boolean = true) = withContext(Dispatchers.Main) {
+        webView?.findNext(forward)
+    }
+
+    suspend fun clearFindInPage() = withContext(Dispatchers.Main) {
+        webView?.clearMatches()
+        _state.update { it.copy(findMatchesCurrent = 0, findMatchesTotal = 0) }
+    }
+
+    suspend fun clearBrowsingData(clearCookies: Boolean = true) = withContext(Dispatchers.Main) {
+        webView?.clearCache(true)
+        webView?.clearFormData()
+        if (clearCookies) {
+            runCatching { CookieManager.getInstance().removeAllCookies(null) }
+            runCatching { CookieManager.getInstance().flush() }
+            runCatching { WebStorage.getInstance().deleteAllData() }
+        }
         webView?.reload()
+        onToastMessage?.invoke(
+            if (clearCookies) "Sesiones y cookies del navegador limpiadas." else "Caché web limpiada.",
+        )
+    }
+
+    /**
+     * Libera memoria del WebView bajo presión del sistema (`onTrimMemory` / 2º plano).
+     * Nunca destruye una sesión visible, en reproducción o en `hand_over`.
+     */
+    fun trimMemory(level: Int) {
+        val current = _state.value
+        val critical = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+
+        // Cerrar pestañas inactivas si hay varias y hay presión de RAM
+        if (tabs.size > 1 && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            val active = tabs.getOrNull(activeTabIndex)
+            val toDrop = tabs.filter { it !== active }
+            toDrop.forEach { tab ->
+                tabs.remove(tab)
+                runCatching {
+                    (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                    tab.webView.stopLoading()
+                    tab.webView.destroy()
+                }
+            }
+            activeTabIndex = if (tabs.isEmpty()) -1 else 0
+            syncTabSummaries()
+        }
+
+        if (!current.visible &&
+            !current.isVideoActive &&
+            current.handOverReason.isBlank() &&
+            critical
+        ) {
+            // Guardar URL actual y destruir el WebView inactivo para liberar ~70-140 MB de Chromium RAM
+            val urlToKeep = current.url.takeIf { it.isNotBlank() && it != DEFAULT_HOME_URL }
+            if (urlToKeep != null) {
+                suspendedUrlToRestore = urlToKeep
+            }
+            flushCookiesAsync()
+            destroy()
+            return
+        }
+
+        webView?.let { wv ->
+            wv.post {
+                runCatching {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                        wv.clearCache(false)
+                    }
+                    wv.freeMemory()
+                }
+            }
+        }
     }
 
     /**
@@ -440,12 +1023,12 @@ class MurBrowserController(
 
     /** La persona pulsó "Listo": MUR recupera el control. */
     fun finishHandOver() {
+        flushCookiesAsync()
         _state.update { it.copy(handOverReason = "", handOverSinceMs = 0) }
     }
 
     fun isHandedOver(): Boolean = _state.value.handOverReason.isNotBlank()
 
-    /** Pasó el tiempo máximo: libera el control automáticamente. */
     private fun expireHandOverIfNeeded(): Boolean {
         val state = _state.value
         if (state.handOverReason.isBlank()) return false
@@ -462,19 +1045,22 @@ class MurBrowserController(
             return "Cerré la vista del navegador en pantalla."
         }
         if (isHandedOver()) {
-            if (expireHandOverIfNeeded()) {
-                // Se liberó solo por tiempo: sigue el flujo normal.
-            } else {
+            if (!expireHandOverIfNeeded()) {
                 return "La persona tiene el control del navegador ahora (${_state.value.handOverReason}). Espera su señal y no interactúes con la página."
             }
         }
         if (act == "read" || act == "leer") {
             return readDomSummary()
         }
+        if (act == "desktop_mode" || act == "modo_escritorio") {
+            val enable = target.lowercase() !in setOf("off", "false", "mobile", "movil")
+            setDesktopMode(enable)
+            return if (enable) "Activé la vista de escritorio en el navegador." else "Volví a la vista móvil en el navegador."
+        }
 
         val deferred = CompletableDeferred<Unit>()
         val jsFeedback: String = withContext(Dispatchers.Main) {
-            val wv = acquireWebView()
+            val wv = popupWebView ?: acquireWebView()
             when (act) {
                 "back", "atras" -> {
                     if (!wv.canGoBack()) {
@@ -484,6 +1070,15 @@ class MurBrowserController(
                     pendingLoad = deferred
                     wv.goBack()
                     "Navegando atrás."
+                }
+                "forward", "adelante" -> {
+                    if (!wv.canGoForward()) {
+                        return@withContext "No hay página siguiente en el historial."
+                    }
+                    pendingLoad?.cancel()
+                    pendingLoad = deferred
+                    wv.goForward()
+                    "Avanzando en el historial."
                 }
                 "scroll_down", "bajar" -> {
                     evaluateJsSuspend(
@@ -566,11 +1161,11 @@ class MurBrowserController(
                     )
                     if (res == "ok") "Video desplazado $sec segundos." else "[error] No hay ningún elemento <video> para avanzar."
                 }
-                else -> "[error] Acción no reconocida ($act). Usa click, type, submit, scroll_down, scroll_up, back, read, close, play, pause, skip_ad, mute, unmute o seek."
+                else -> "[error] Acción no reconocida ($act). Usa click, type, submit, scroll_down, scroll_up, back, forward, read, desktop_mode, close, play, pause, skip_ad, mute, unmute o seek."
             }
         }
 
-        if (act == "click" || act == "tocar" || act == "submit" || act == "enviar" || act == "back" || act == "atras") {
+        if (act in setOf("click", "tocar", "submit", "enviar", "back", "atras", "forward", "adelante")) {
             withTimeoutOrNull(4_500L) { deferred.await() }
             delay(450L)
         } else {
@@ -583,7 +1178,7 @@ class MurBrowserController(
 
     suspend fun readDomSummary(): String {
         val rawJson = withContext(Dispatchers.Main) {
-            val wv = acquireWebView()
+            val wv = popupWebView ?: acquireWebView()
             evaluateJsSuspend(wv, DOM_READER_JS)
         }
         val formatted = formatDomSummary(rawJson)
@@ -671,7 +1266,6 @@ class MurBrowserController(
         withTimeoutOrNull(11_000L) { deferred.await() }
         delay(700L)
 
-        // Fallback DOM click if we still landed on a search results page (e.g., resolver request blocked)
         if (targetUrl.contains("youtube.com/results", ignoreCase = true)) {
             var clickedWatch = "none"
             val navDeferred = CompletableDeferred<Unit>()
@@ -752,11 +1346,7 @@ class MurBrowserController(
                 connectTimeout = 5_000
                 readTimeout = 6_000
                 instanceFollowRedirects = true
-                // Desktop UA yields clean unescaped videoRenderer JSON with titles (mobile returns \x22 hex-escaped blobs).
-                setRequestProperty(
-                    "User-Agent",
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-                )
+                setRequestProperty("User-Agent", DESKTOP_CHROME_UA)
                 setRequestProperty("Accept-Language", "es-ES,es;q=0.9,en;q=0.8")
             }
             try {
@@ -964,17 +1554,74 @@ class MurBrowserController(
     fun destroy() {
         pendingLoad?.cancel()
         pendingLoad = null
+        completeFileChooser(null)
+        closePopupWindowInternal(destroyView = true)
+        tabs.forEach { tab ->
+            runCatching {
+                (tab.webView.parent as? ViewGroup)?.removeView(tab.webView)
+                tab.webView.stopLoading()
+                tab.webView.destroy()
+            }
+        }
+        tabs.clear()
+        activeTabIndex = -1
         webView?.let { wv ->
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.stopLoading()
-            wv.destroy()
+            runCatching {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
         }
         webView = null
+        syncTabSummaries()
+    }
+
+    private fun enqueueBrowserDownload(
+        url: String?,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+    ) {
+        val target = url?.trim().orEmpty()
+        if (!target.startsWith("http://", ignoreCase = true) &&
+            !target.startsWith("https://", ignoreCase = true)
+        ) {
+            openExternal(target)
+            return
+        }
+        runCatching {
+            val filename = URLUtil.guessFileName(target, contentDisposition, mimeType)
+            val request = DownloadManager.Request(Uri.parse(target)).apply {
+                setMimeType(mimeType)
+                val cookies = runCatching { CookieManager.getInstance().getCookie(target) }.getOrNull()
+                if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
+                if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                setTitle(filename)
+                setDescription("Descargando desde el navegador de MUR")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            }
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            dm?.enqueue(request)
+            onToastMessage?.invoke("Descargando $filename…")
+        }.onFailure { err ->
+            Log.w(TAG, "Download enqueue failed for $target", err)
+            onToastMessage?.invoke("No se pudo iniciar la descarga en segundo plano.")
+        }
+    }
+
+    private fun hasRuntimePermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun flushCookiesAsync() {
+        ioScope.launch {
+            runCatching { CookieManager.getInstance().flush() }
+        }
     }
 
     private fun normalizeTarget(raw: String): String {
         val clean = raw.trim()
-        if (clean.isEmpty()) return "https://www.google.com"
+        if (clean.isEmpty()) return DEFAULT_HOME_URL
         if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
             return clean
         }
@@ -1150,8 +1797,16 @@ class MurBrowserController(
     """.trimIndent()
 
     companion object {
+        const val DEFAULT_HOME_URL = "https://www.google.com"
+        const val MAX_TABS = 5
+
         /** Tiempo máximo que la persona puede retener el control (nanoMuse: 10-15 min). */
         const val HAND_OVER_TIMEOUT_MS = 15 * 60 * 1000L
+
+        const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val MOBILE_CHROME_FALLBACK_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         private val YT_WATCH_URL_REGEX = Regex("(?:youtube\\.com/(?:watch\\?[^#\\s]*v=|embed/|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})")
         private val YT_RESULTS_URL_REGEX = Regex("youtube\\.com/results\\?[^#\\s]*search_query=", RegexOption.IGNORE_CASE)
@@ -1160,7 +1815,62 @@ class MurBrowserController(
         private val YT_HEX_ESCAPED_VIDEO_ID_REGEX = Regex("\\\\x22videoId\\\\x22:\\\\x22([A-Za-z0-9_-]{11})\\\\x22")
         private val YT_TITLE_NEAR_REGEX = Regex("\"title\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"([^\"]{2,120})\"")
         private val YT_HEX_TITLE_NEAR_REGEX = Regex("\\\\x22title\\\\x22:\\\\x7b\\\\x22runs\\\\x22:\\\\x5b\\\\x7b\\\\x22text\\\\x22:\\\\x22([^\\\\]{2,120})")
+        private val INTENT_FALLBACK_REGEX = Regex("(?:^|;)S\\.browser_fallback_url=([^;]+)")
         private val TELEMETRY_JSON = Json { ignoreUnknownKeys = true }
+
+        fun resolveUserAgent(baseDefaultUa: String?, desktopMode: Boolean): String {
+            if (desktopMode) return DESKTOP_CHROME_UA
+            val clean = baseDefaultUa.orEmpty()
+                .replace("; wv", "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+            return clean.ifBlank { MOBILE_CHROME_FALLBACK_UA }
+        }
+
+        fun extractIntentFallbackUrl(intentUriString: String): String? {
+            if (!intentUriString.startsWith("intent://", ignoreCase = true)) return null
+            val encoded = INTENT_FALLBACK_REGEX.find(intentUriString)?.groupValues?.getOrNull(1) ?: return null
+            val decoded = runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrDefault(encoded).trim()
+            return decoded.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+        }
+
+        @SuppressLint("SetJavaScriptEnabled")
+        fun configureStandardWebSettings(webView: WebView, desktopMode: Boolean = false) {
+            val s = webView.settings
+            s.javaScriptEnabled = true
+            s.domStorageEnabled = true
+            s.databaseEnabled = true
+            s.allowContentAccess = true
+            s.allowFileAccess = true
+            s.javaScriptCanOpenWindowsAutomatically = true
+            s.setSupportMultipleWindows(true)
+            s.offscreenPreRaster = true
+            s.useWideViewPort = true
+            s.loadWithOverviewMode = true
+            s.setSupportZoom(true)
+            s.builtInZoomControls = true
+            s.displayZoomControls = false
+            s.mediaPlaybackRequiresUserGesture = false
+            s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { s.safeBrowsingEnabled = true }
+            }
+            applyUserAgent(webView, desktopMode)
+            runCatching {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(webView, true)
+            }
+        }
+
+        fun applyUserAgent(webView: WebView, desktopMode: Boolean) {
+            runCatching {
+                val current = webView.settings.userAgentString
+                webView.settings.userAgentString = resolveUserAgent(current, desktopMode)
+            }
+        }
 
         fun isYouTubePlaybackTarget(rawUrlOrQuery: String): Boolean {
             val clean = rawUrlOrQuery.trim()
@@ -1181,7 +1891,8 @@ class MurBrowserController(
             state.isVideoActive ||
                 state.studioMode == StudioWorkspaceMode.VIDEO ||
                 state.studioMode == StudioWorkspaceMode.EMAIL ||
-                state.handOverReason.isNotBlank()
+                state.handOverReason.isNotBlank() ||
+                state.hasPopupWindow
 
         fun extractYouTubeVideoIdFromUrl(rawUrl: String): String? =
             YT_WATCH_URL_REGEX.find(rawUrl.trim())?.groupValues?.getOrNull(1)?.takeIf { it.length == 11 }
@@ -1323,8 +2034,6 @@ class MurBrowserController(
                     }
                   }
                 }
-                // IMPORTANT: Only check .ad-showing / .ad-interrupting — NEVER .video-ads or [class*="ad-container"]
-                // because YouTube keeps an empty .video-ads wrapper on normal watch pages, which used to skip real videos!
                 var player = document.querySelector('.html5-video-player, #movie_player');
                 var adActive = (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
                                !!document.querySelector('.ad-showing, .ad-interrupting');

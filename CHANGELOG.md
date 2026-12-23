@@ -5,6 +5,29 @@ El versionado sigue la regla `V X.Y.Z`:
 - **`+0.1.0` (Menor):** nueva implementación o mejora en funciones avanzadas.
 - **`+0.0.1` (Parche):** ajustes menores, interfaz o correcciones puntuales.
 
+## [1.5.0] — Build 6
+
+### Optimización de recursos móviles y autogestión
+- **Gobernador adaptativo de recursos (`MurResourceGovernor` / `ResourcePolicyEngine`):**
+  - Mide batería, carga, modo ahorro del sistema, temperatura térmica, RAM disponible y actividad de Enjambre (`DeviceResourceProbe`).
+  - **Escena 3D y holograma bajo demanda:** `PresenceAvatarCanvas` limita FPS adaptativos (`24 FPS` en reposo, `12 FPS` en ahorro, `60 FPS` solo al hablar/animar) y **pausa el renderizado** automáticamente cuando un panel o sheet cubre el escenario; `HologramStage` unifica bucles en una sola corrutina pausada fuera de foco o en modo ahorro.
+  - **Sensores y red de bajo consumo:** `MurSensorHub` usa `SENSOR_DELAY_NORMAL` con batching hardware, emite lecturas de acelerómetro con throttling configurable manteniendo detección instantánea de sacudidas y apaga sensores ambientales en modo Eco; `SwarmHub` y `SwarmBluetoothTransport` espacian sondeos UDP/NSD/BLE; `MurPresenceService` solo sostiene `WakeLock`/`WifiLock` cuando hay pares activos o perfil Máximo y reduce el timeout a `10 min`.
+  - **WebView y bucles en reposo:** `MurBrowserController` pausa timers de `WebView` al ocultarse o salir de la app; `startCameraAwarenessLoop` evita despertar si la cámara está desactivada; `startIdleTicker` ya no escribe entradas sintéticas a `MEMORY.md` cada 45 s.
+- **Autogestión inteligente y Modo sencillo / Lectura fácil (`MurSelfCareEngine`):**
+  - Pensado para usuarios sin conocimientos técnicos y adultos mayores: interruptor **Autogestión automática**, interruptor **Modo sencillo (Lectura fácil)** (subtítulos grandes con mayor contraste, voz pausada hasta 88% y explicaciones en lenguaje cotidiano), selector de **Rendimiento y batería** (*Auto / Ahorro / Equilibrado / Máximo*), ajustes rápidos de velocidad/tamaño y botón **Optimizar ahora**.
+  - Nueva herramienta `mur_settings` (`RiskGate` dinámico `SAFE`/`MODERATE`/`SENSITIVE`, bloqueada para `PAR_MUR`/`SUB_AGENTE`) con respeto estricto al guardián **Sentinel** (`guardMode` inmutable), permisos del sistema y privacidad.
+
+## [1.4.0] — Build 5
+
+### Mejorado y corregido
+- **Panel de reglas aprendidas acotado y colapsable (`Puente`):**
+  - El cuadro de *Reglas aprendidas* ahora inicia colapsado en una sola barra compacta con contador (y badge de ignorados) para mostrar de inmediato las notificaciones detectadas por MUR.
+  - Al expandirse, queda acotado en altura (`max 152 dp`) con desplazamiento vertical propio, mientras el cuerpo del panel comparte un único `LazyColumn` para que las notificaciones nunca queden ocultas fuera de pantalla.
+- **Comprensión natural de pedidos para responder WhatsApp y mensajería:**
+  - `ActionGroundingVerifier` y `MurTools.fastToolSubsetNames` ahora reconocen giros naturales como *"dile a… que…"*, *"mándale un wsp…"*, *"envíale…"*, *"escríbele…"*, *"avísale…"*, alias coloquiales (`wsp`, `wpp`, `wasap`, `guasap`) y menciones directas a remitentes activos.
+  - `UserLearningEngine.classifyNotificationDecision` evita interceptar respuestas que contienen órdenes explícitas de responder/enviar mientras hay un aviso pendiente.
+  - `NotificationBridgeRepository.findNotification` soporta consultas compuestas (*"WhatsApp de Ana"*, *"Ana en Telegram"*, *"el último mensaje"*) y prioriza notificaciones respondibles (`preferReplyable = true`).
+
 ## [1.3.0] — Build 4
 
 ### Mejorado y corregido

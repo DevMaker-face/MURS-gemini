@@ -243,20 +243,42 @@ class MurPresenceService : Service() {
         }
         if (swarmKeepAliveJob?.isActive != true) {
             swarmKeepAliveJob = scope.launch {
+                var nextDelayMs = SWARM_KEEPALIVE_INTERVAL_MS
                 while (isActive) {
-                    delay(SWARM_KEEPALIVE_INTERVAL_MS)
+                    delay(nextDelayMs)
                     val cfg = runCatching { configStore.current() }.getOrNull()
+                    val activeHub = SwarmHub.activeInstance
                     val shouldKeepSwarm = cfg?.swarmEnabled == true ||
-                        SwarmHub.activeInstance?.isSwarmDesiredOrRunning == true ||
+                        activeHub?.isSwarmDesiredOrRunning == true ||
                         swarmKeepAliveRequested
+                    val onlinePeers = activeHub?.state?.value?.onlineCount ?: 0
+                    val devState = com.example.capabilities.config.DeviceResourceProbe.sample(
+                        context = this@MurPresenceService,
+                        swarmOnlinePeers = onlinePeers,
+                        swarmDesiredOrRunning = shouldKeepSwarm,
+                    )
+                    val policy = com.example.capabilities.config.ResourcePolicyEngine.computePolicy(
+                        configuredProfile = com.example.capabilities.config.PowerProfile.fromId(cfg?.powerProfile),
+                        deviceState = devState,
+                        appInForeground = false,
+                        stageOccluded = true,
+                        isAnimatingActive = false,
+                    )
+                    nextDelayMs = policy.keepaliveIntervalMs
+                    sensorHub.setEcoMode(policy.sensorEcoMode, policy.accelerometerUiThrottleMs)
                     if (shouldKeepSwarm) {
-                        acquireSwarmLocks()
                         val hub = if (cfg?.swarmEnabled == true) {
                             SwarmHub.get(this@MurPresenceService).also {
                                 if (!it.isSwarmDesiredOrRunning) runCatching { it.applyConfig(cfg) }
                             }
                         } else {
-                            SwarmHub.activeInstance
+                            activeHub
+                        }
+                        hub?.setLowPowerMode(policy.swarmBtScanLowPower)
+                        if (policy.holdSwarmLocks) {
+                            acquireSwarmLocks()
+                        } else {
+                            releaseSwarmLocks()
                         }
                         runCatching {
                             if (hub != null && !hub.isSwarmDesiredOrRunning && cfg?.swarmEnabled == true) {
@@ -487,9 +509,9 @@ class MurPresenceService : Service() {
         const val ACTION_STOP = "com.example.action.STOP_MUR_PRESENCE"
         const val EXTRA_SWARM_KEEPALIVE = "com.example.extra.SWARM_KEEPALIVE"
         private const val MAINTENANCE_INTERVAL_MS = 15L * 60L * 1000L
-        private const val SWARM_KEEPALIVE_INTERVAL_MS = 30L * 1000L
+        private const val SWARM_KEEPALIVE_INTERVAL_MS = 45L * 1000L
         private const val NETWORK_RECONNECT_DEBOUNCE_MS = 2_000L
-        private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val WAKELOCK_TIMEOUT_MS = 10L * 60L * 1000L
 
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()

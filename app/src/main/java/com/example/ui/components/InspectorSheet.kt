@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -61,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.capabilities.background.Proactivity
 import com.example.capabilities.background.Routine
+import com.example.capabilities.config.SelfCareAction
+import com.example.capabilities.config.SelfCareActionKind
 import com.example.capabilities.sensors.SensorKind
 import com.example.capabilities.sensors.StudioAwarenessFormatter
 import com.example.capabilities.sensors.StudioEnvironmentSnapshot
@@ -108,6 +111,7 @@ fun InspectorSheet(
     tasks: List<MurTask>,
     memoryLines: List<String>,
     skills: List<MurSkill>,
+    customTools: List<com.example.capabilities.tools.CustomToolSpec> = emptyList(),
     poses: List<LearnedPose> = emptyList(),
     learnedTraits: List<LearnedUserTrait> = emptyList(),
     notificationRules: List<NotificationSenderRule> = emptyList(),
@@ -117,6 +121,7 @@ fun InspectorSheet(
     onClearPose: () -> Unit = {},
     onDeleteTrait: (String) -> Unit = {},
     onDeleteNotificationRule: (String) -> Unit = {},
+    onDeleteCustomTool: (String) -> Unit = {},
     memoryDocs: List<MemoryDocState> = emptyList(),
     routines: List<Routine> = emptyList(),
     pendingRoutineDeliveries: Int = 0,
@@ -142,6 +147,11 @@ fun InspectorSheet(
     storageReport: StorageReport? = null,
     storageCompacting: Boolean = false,
     onCompactStorage: (CompactionMode) -> Unit = {},
+    resourceStatusText: String = "",
+    selfCareHighlights: List<String> = emptyList(),
+    selfCareActions: List<SelfCareAction> = emptyList(),
+    onRunSelfCareAction: (SelfCareActionKind) -> Unit = {},
+    onOptimizeResourcesNow: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     if (!visible) return
@@ -240,6 +250,11 @@ fun InspectorSheet(
                     onSelectCameraInterval = onSelectCameraInterval,
                     onSelectCameraLens = onSelectCameraLens,
                     onLookWithCameraNow = onLookWithCameraNow,
+                    resourceStatusText = resourceStatusText,
+                    selfCareHighlights = selfCareHighlights,
+                    selfCareActions = selfCareActions,
+                    onRunSelfCareAction = onRunSelfCareAction,
+                    onOptimizeResourcesNow = onOptimizeResourcesNow,
                 )
                 1 -> TasksTabContent(tasks, onToggleTask)
                 2 -> MemoryTabContent(
@@ -263,7 +278,7 @@ fun InspectorSheet(
                     onSetProactiveLevel = onSetProactiveLevel,
                 )
                 4 -> LearningTabContent(learnedTraits, notificationRules, onDeleteTrait, onDeleteNotificationRule)
-                5 -> SkillsTabContent(skills)
+                5 -> SkillsTabContent(skills, customTools, onDeleteCustomTool)
                 6 -> PosesTabContent(poses, activePose, onSelectPose, onClearPose)
             }
         }
@@ -287,6 +302,11 @@ private fun MoodTabContent(
     onSelectCameraInterval: (Int) -> Unit,
     onSelectCameraLens: (CameraLensPreference) -> Unit,
     onLookWithCameraNow: () -> Unit,
+    resourceStatusText: String,
+    selfCareHighlights: List<String>,
+    selfCareActions: List<SelfCareAction>,
+    onRunSelfCareAction: (SelfCareActionKind) -> Unit,
+    onOptimizeResourcesNow: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.heightIn(max = 380.dp),
@@ -320,6 +340,18 @@ private fun MoodTabContent(
                 progress = moodState.vinculo.coerceIn(0f, 1f),
                 color = Copper,
             )
+        }
+
+        if (resourceStatusText.isNotBlank() || selfCareHighlights.isNotEmpty() || selfCareActions.isNotEmpty()) {
+            item {
+                SelfCareAndResourceCard(
+                    statusText = resourceStatusText,
+                    highlights = selfCareHighlights,
+                    actions = selfCareActions,
+                    onRunAction = onRunSelfCareAction,
+                    onOptimizeNow = onOptimizeResourcesNow,
+                )
+            }
         }
 
         item {
@@ -397,6 +429,10 @@ private fun MoodTabContent(
                     }
                 }
             }
+        }
+
+        item {
+            Spacer(Modifier.height(2.dp))
         }
 
         items(moodState.historial.reversed().take(6)) { snap ->
@@ -1226,10 +1262,14 @@ private fun LearningTabContent(
 }
 
 @Composable
-private fun SkillsTabContent(skills: List<MurSkill>) {
-    if (skills.isEmpty()) {
+private fun SkillsTabContent(
+    skills: List<MurSkill>,
+    customTools: List<com.example.capabilities.tools.CustomToolSpec> = emptyList(),
+    onDeleteCustomTool: (String) -> Unit = {},
+) {
+    if (skills.isEmpty() && customTools.isEmpty()) {
         Text(
-            text = "Sin skills guardadas aún. MUR puede crear habilidades nuevas durante la conversación.",
+            text = "Sin skills ni herramientas creadas aún. MUR puede diseñar habilidades y herramientas nuevas durante la conversación.",
             style = MaterialTheme.typography.bodyMedium,
             color = Muted,
         )
@@ -1239,6 +1279,82 @@ private fun SkillsTabContent(skills: List<MurSkill>) {
         modifier = Modifier.heightIn(max = 380.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (customTools.isNotEmpty()) {
+            item {
+                Text(
+                    text = stringResource(R.string.custom_tools_section_title),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Aqua,
+                )
+            }
+            items(customTools, key = { "ctool_${it.name}" }) { tool ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = StageMid,
+                    border = BorderStroke(1.dp, Aqua.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_tool_card_${tool.name}"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = tool.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Aqua,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Ink2,
+                                    border = BorderStroke(1.dp, if (tool.autoCreated) CopperHot else Line),
+                                ) {
+                                    Text(
+                                        text = if (tool.autoCreated) {
+                                            stringResource(R.string.custom_tools_auto_badge)
+                                        } else {
+                                            stringResource(R.string.custom_tools_manual_badge)
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (tool.autoCreated) CopperHot else Muted,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(tool.description, style = MaterialTheme.typography.bodySmall, color = Bone)
+                            Text(
+                                text = "${tool.kind.name} · usada ${tool.usageCount}x",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Muted,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteCustomTool(tool.name) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_custom_tool_${tool.name}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Borrar herramienta ${tool.name}",
+                                tint = Muted,
+                            )
+                        }
+                    }
+                }
+            }
+        }
         items(skills, key = { it.name }) { skill ->
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1762,4 +1878,106 @@ private fun VisualAwarenessCard(
     }
 }
 
+@Composable
+private fun SelfCareAndResourceCard(
+    statusText: String,
+    highlights: List<String>,
+    actions: List<SelfCareAction>,
+    onRunAction: (SelfCareActionKind) -> Unit,
+    onOptimizeNow: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = StageMid,
+        border = BorderStroke(1.dp, Aqua.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("self_care_inspector_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = Aqua,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.self_care_section_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Bone,
+                )
+            }
+            if (statusText.isNotBlank()) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Aqua,
+                )
+            }
+            highlights.forEach { itemText ->
+                Text(
+                    text = "• $itemText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Bone.copy(alpha = 0.9f),
+                )
+            }
+            actions.forEach { action ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Ink2,
+                    border = BorderStroke(1.dp, Line),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { onRunAction(action.kind) }
+                        .testTag("self_care_action_${action.kind.id}"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = action.kind.buttonLabelEs,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CopperHot,
+                        )
+                        Text(
+                            text = action.explanationEs,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                        )
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = onOptimizeNow,
+                border = BorderStroke(1.dp, Aqua.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("inspector_optimize_resources_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CleaningServices,
+                    contentDescription = null,
+                    tint = Aqua,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.self_care_optimize_now),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Aqua,
+                )
+            }
+        }
+    }
+}
 

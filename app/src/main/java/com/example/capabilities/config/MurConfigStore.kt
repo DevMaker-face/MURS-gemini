@@ -98,6 +98,16 @@ data class MurCapabilitiesConfig(
     val lastGithubUpdateCheckAtMs: Long = 0L,
     /** Versión descartada manualmente por el usuario para no mostrar banner repetido. */
     val dismissedGithubVersion: String = "",
+    /** Autogestión inteligente: MUR optimiza batería, memoria y caché sin tocar reglas de seguridad. */
+    val autonomousManagementEnabled: Boolean = true,
+    /** Modo sencillo / Lectura fácil para personas mayores o sin experiencia: subtítulos grandes y voz pausada. */
+    val accessibleCareMode: Boolean = false,
+    /** Perfil de recursos: auto | eco | balanced | active. */
+    val powerProfile: String = "auto",
+    /** Velocidad de la voz hablada (0.75 a 1.15). */
+    val speechSpeedScale: Float = 1.0f,
+    /** Escala de tamaño de los subtítulos (0.90 a 1.45). */
+    val subtitleSizeScale: Float = 1.0f,
 )
 
 class MurConfigStore(private val context: Context) {

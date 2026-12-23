@@ -41,6 +41,13 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
     private val sensorByKind = linkedMapOf<SensorKind, Sensor>()
     private var registeredMode: SensorPowerMode = SensorPowerMode.OFF
     private var heartRateActive = false
+    @Volatile
+    private var ecoMode: Boolean = false
+    @Volatile
+    private var accelUiThrottleMs: Long = 280L
+    private var lastAccelEmitMs: Long = 0L
+    private var lastEmittedOrientation: DeviceOrientation? = null
+    private var lastEmittedMotion: Float = -1f
 
     private val stopHeartRateRunnable = Runnable {
         unregisterHeartRateOnly()
@@ -126,6 +133,15 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
         _snapshot.update { it.copy(backgroundPresenceEnabled = enabled) }
     }
 
+    fun setEcoMode(eco: Boolean, throttleMs: Long = if (eco) 600L else 280L) {
+        accelUiThrottleMs = throttleMs.coerceIn(150L, 1_500L)
+        if (ecoMode == eco) return
+        ecoMode = eco
+        if (_snapshot.value.sensorsEnabled && registeredMode != SensorPowerMode.OFF) {
+            applyRegistration(registeredMode)
+        }
+    }
+
     fun setPowerMode(mode: SensorPowerMode) {
         val isBg = mode == SensorPowerMode.BACKGROUND_LOW_POWER
         _snapshot.update { it.copy(isBackground = isBg) }
@@ -187,18 +203,24 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
 
         when (mode) {
             SensorPowerMode.FOREGROUND -> {
-                register(SensorKind.ACCELEROMETER, SensorManager.SENSOR_DELAY_UI, maxLatencyUs = 120_000)
-                register(SensorKind.LIGHT, SensorManager.SENSOR_DELAY_NORMAL)
+                register(
+                    kind = SensorKind.ACCELEROMETER,
+                    samplingPeriodUs = SensorManager.SENSOR_DELAY_NORMAL,
+                    maxLatencyUs = if (ecoMode) 600_000 else 300_000,
+                )
+                register(SensorKind.LIGHT, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 1_000_000)
                 register(SensorKind.PROXIMITY, SensorManager.SENSOR_DELAY_NORMAL)
-                register(SensorKind.AMBIENT_TEMPERATURE, SensorManager.SENSOR_DELAY_NORMAL)
-                register(SensorKind.RELATIVE_HUMIDITY, SensorManager.SENSOR_DELAY_NORMAL)
-                register(SensorKind.PRESSURE, SensorManager.SENSOR_DELAY_NORMAL)
-                if (checkPermissionFor(SensorKind.STEP_COUNTER)) {
-                    register(SensorKind.STEP_COUNTER, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 2_000_000)
-                }
-                // Si el usuario concedió pulso cardíaco, hacemos un muestreo puntual al entrar.
-                if (checkPermissionFor(SensorKind.HEART_RATE)) {
-                    requestHeartRateSample(windowMs = 15_000L)
+                if (!ecoMode) {
+                    register(SensorKind.AMBIENT_TEMPERATURE, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 2_000_000)
+                    register(SensorKind.RELATIVE_HUMIDITY, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 2_000_000)
+                    register(SensorKind.PRESSURE, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 2_000_000)
+                    if (checkPermissionFor(SensorKind.STEP_COUNTER)) {
+                        register(SensorKind.STEP_COUNTER, SensorManager.SENSOR_DELAY_NORMAL, maxLatencyUs = 2_000_000)
+                    }
+                    // Si el usuario concedió pulso cardíaco, hacemos un muestreo puntual al entrar.
+                    if (checkPermissionFor(SensorKind.HEART_RATE)) {
+                        requestHeartRateSample(windowMs = 15_000L)
+                    }
                 }
             }
 
@@ -260,13 +282,21 @@ class MurSensorHub private constructor(private val context: Context) : SensorEve
                 val orientation = ShakeDetector.classifyOrientation(x, y, z)
                 val shake = shakeDetector.onAccelerometerSample(x, y, z, nowMs)
                 val motion = shakeDetector.lastLinearDeltaMs2
-                _snapshot.update { cur ->
-                    cur.copy(
-                        orientation = orientation,
-                        motionLevelMs2 = motion,
-                        lastShakeAtMs = shake?.timestampMs ?: cur.lastShakeAtMs,
-                        lastShakeIntensity = shake?.intensity ?: cur.lastShakeIntensity,
-                    )
+                val orientationChanged = orientation != lastEmittedOrientation
+                val throttleElapsed = nowMs - lastAccelEmitMs >= accelUiThrottleMs
+                val motionChanged = kotlin.math.abs(motion - lastEmittedMotion) >= 0.15f
+                if (shake != null || orientationChanged || (throttleElapsed && motionChanged)) {
+                    lastAccelEmitMs = nowMs
+                    lastEmittedOrientation = orientation
+                    lastEmittedMotion = motion
+                    _snapshot.update { cur ->
+                        cur.copy(
+                            orientation = orientation,
+                            motionLevelMs2 = motion,
+                            lastShakeAtMs = shake?.timestampMs ?: cur.lastShakeAtMs,
+                            lastShakeIntensity = shake?.intensity ?: cur.lastShakeIntensity,
+                        )
+                    }
                 }
                 if (shake != null) {
                     _shakes.tryEmit(shake)

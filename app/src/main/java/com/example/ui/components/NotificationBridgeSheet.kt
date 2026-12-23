@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -29,6 +32,8 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -167,123 +172,145 @@ fun NotificationBridgeSheet(
                 }
             }
 
-            if (!accessEnabled) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = StageMid,
-                    border = BorderStroke(1.dp, Copper.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("notif_access_banner"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.notif_access_required_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = CopperHot,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = stringResource(R.string.notif_access_required_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Bone,
-                        )
-                        Button(
-                            onClick = onOpenSettings,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CopperHot,
-                                contentColor = CopperInk,
-                            ),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("enable_notif_access_button"),
-                        ) {
-                            Text(stringResource(R.string.btn_enable_notif_access))
-                        }
-                    }
-                }
-            }
-
-            // Bridge settings toggles
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = StageMid,
-                border = BorderStroke(1.dp, Line),
-                modifier = Modifier.fillMaxWidth(),
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .testTag("notif_bridge_scroll"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.notif_auto_read_label),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Bone,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = settings.autoReadIncoming,
-                            onCheckedChange = onToggleAutoRead,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = AquaInk,
-                                checkedTrackColor = Aqua,
-                            ),
-                            modifier = Modifier.testTag("notif_auto_read_switch"),
-                        )
-                    }
-                    AnimatedVisibility(visible = settings.autoReadIncoming) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                if (!accessEnabled) {
+                    item(key = "access_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = StageMid,
+                            border = BorderStroke(1.dp, Copper.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("notif_access_banner"),
                         ) {
-                            Text(
-                                text = stringResource(R.string.notif_whatsapp_only_label),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Muted,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Switch(
-                                checked = settings.whatsappPriorityOnly,
-                                onCheckedChange = onToggleWhatsAppOnly,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = CopperInk,
-                                    checkedTrackColor = CopperHot,
-                                ),
-                                modifier = Modifier.testTag("notif_whatsapp_only_switch"),
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.notif_access_required_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = CopperHot,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = stringResource(R.string.notif_access_required_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Bone,
+                                )
+                                Button(
+                                    onClick = onOpenSettings,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = CopperHot,
+                                        contentColor = CopperInk,
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("enable_notif_access_button"),
+                                ) {
+                                    Text(stringResource(R.string.btn_enable_notif_access))
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            if (notificationRules.isNotEmpty()) {
-                NotificationRulesStrip(
-                    rules = notificationRules,
-                    onDeleteRule = onDeleteNotificationRule,
-                )
-            }
+                // Bridge settings toggles
+                item(key = "settings_toggles") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StageMid,
+                        border = BorderStroke(1.dp, Line),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.notif_auto_read_label),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Bone,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Switch(
+                                    checked = settings.autoReadIncoming,
+                                    onCheckedChange = onToggleAutoRead,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = AquaInk,
+                                        checkedTrackColor = Aqua,
+                                    ),
+                                    modifier = Modifier.testTag("notif_auto_read_switch"),
+                                )
+                            }
+                            AnimatedVisibility(visible = settings.autoReadIncoming) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.notif_whatsapp_only_label),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Muted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Switch(
+                                        checked = settings.whatsappPriorityOnly,
+                                        onCheckedChange = onToggleWhatsAppOnly,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = CopperInk,
+                                            checkedTrackColor = CopperHot,
+                                        ),
+                                        modifier = Modifier.testTag("notif_whatsapp_only_switch"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-            if (notifications.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.notif_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Muted,
-                    modifier = Modifier.padding(vertical = 12.dp),
-                )
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 390.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                if (notificationRules.isNotEmpty()) {
+                    item(key = "learned_rules") {
+                        NotificationRulesStrip(
+                            rules = notificationRules,
+                            onDeleteRule = onDeleteNotificationRule,
+                        )
+                    }
+                }
+
+                if (notifications.isEmpty()) {
+                    item(key = "empty_notifs") {
+                        Text(
+                            text = stringResource(R.string.notif_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Muted,
+                            modifier = Modifier.padding(vertical = 12.dp),
+                        )
+                    }
+                } else {
+                    item(key = "notifs_section_header") {
+                        Text(
+                            text = stringResource(R.string.notif_detected_section_title, notifications.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Aqua,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .testTag("notif_detected_header"),
+                        )
+                    }
                     items(notifications, key = { it.id }) { item ->
                         BridgedNotificationCard(
                             item = item,
@@ -309,6 +336,10 @@ private fun NotificationRulesStrip(
     rules: List<NotificationSenderRule>,
     onDeleteRule: (String) -> Unit,
 ) {
+    // Colapsado por defecto para que las notificaciones detectadas siempre queden visibles primero.
+    var expanded by remember { mutableStateOf(false) }
+    val ignoredCount = remember(rules) { rules.count { it.policy == NotificationRulePolicy.IGNORE } }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = StageMid,
@@ -317,52 +348,112 @@ private fun NotificationRulesStrip(
             .fillMaxWidth()
             .testTag("notif_rules_strip"),
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = stringResource(R.string.notif_rules_title),
-                style = MaterialTheme.typography.labelSmall,
-                color = Muted,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("notif_rules_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                rules.take(8).forEach { rule ->
-                    val isIgnore = rule.policy == NotificationRulePolicy.IGNORE
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Ink,
-                        border = BorderStroke(
-                            1.dp,
-                            when (rule.policy) {
-                                NotificationRulePolicy.IGNORE -> CopperHot.copy(alpha = 0.7f)
-                                NotificationRulePolicy.ALWAYS_READ -> Aqua.copy(alpha = 0.7f)
-                                NotificationRulePolicy.ASK_FIRST -> Line
-                            },
-                        ),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 10.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = "${stringResource(R.string.notif_rules_title)} (${rules.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Bone,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (ignoredCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Ink,
+                            border = BorderStroke(1.dp, CopperHot.copy(alpha = 0.55f)),
                         ) {
                             Text(
-                                text = "${rule.target} · ${rule.policy.labelEs}",
+                                text = "$ignoredCount ignor.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isIgnore) CopperHot else Aqua,
+                                color = CopperHot,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
-                            IconButton(
-                                onClick = { onDeleteRule(rule.id) },
-                                modifier = Modifier.testTag("delete_notif_rule_${rule.id}"),
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.testTag("notif_rules_expand_button"),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (expanded) {
+                            stringResource(R.string.notif_rules_collapse_desc)
+                        } else {
+                            stringResource(R.string.notif_rules_expand_desc)
+                        },
+                        tint = Muted,
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 152.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .testTag("notif_rules_list"),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rules.sortedByDescending { it.updatedAtMs }.forEach { rule ->
+                            val isIgnore = rule.policy == NotificationRulePolicy.IGNORE
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Ink,
+                                border = BorderStroke(
+                                    1.dp,
+                                    when (rule.policy) {
+                                        NotificationRulePolicy.IGNORE -> CopperHot.copy(alpha = 0.7f)
+                                        NotificationRulePolicy.ALWAYS_READ -> Aqua.copy(alpha = 0.7f)
+                                        NotificationRulePolicy.ASK_FIRST -> Line
+                                    },
+                                ),
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.notif_rule_delete_desc),
-                                    tint = Muted,
-                                    modifier = Modifier.size(14.dp),
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 10.dp),
+                                ) {
+                                    Text(
+                                        text = "${rule.target} · ${rule.policy.labelEs}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isIgnore) CopperHot else Aqua,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 180.dp),
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteRule(rule.id) },
+                                        modifier = Modifier.testTag("delete_notif_rule_${rule.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = stringResource(R.string.notif_rule_delete_desc),
+                                            tint = Muted,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

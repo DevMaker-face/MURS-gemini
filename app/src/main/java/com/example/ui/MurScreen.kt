@@ -373,6 +373,25 @@ fun MurScreen(
             Modifier.fillMaxSize()
         }
 
+        val stageOccluded = state.inspectorOpen ||
+            state.notificationBridgeOpen ||
+            state.documentsSheetOpen ||
+            state.networkingSheetOpen ||
+            mcpSheetOpen ||
+            swarmSheetOpen ||
+            pcWindowOpen ||
+            accountSheetOpen ||
+            isUserSheetOpen
+        val isAnimatingActive = state.status == PresenceStatus.SPEAKING ||
+            state.status == PresenceStatus.THINKING ||
+            state.diagnosticSession != null ||
+            state.activeGesture != null
+        val effectiveAvatarFps = when {
+            stageOccluded && !isAnimatingActive -> 0
+            isAnimatingActive -> if (state.effectivePowerProfile == "eco") 30 else 60
+            else -> state.targetAvatarFps
+        }
+
         PresenceAvatarCanvas(
             status = state.status,
             emotion = state.emotion,
@@ -394,6 +413,8 @@ fun MurScreen(
             browserState = state.browser,
             browserController = viewModel.browserController,
             showStudioBrowser = !state.presentationMode,
+            targetFps = effectiveAvatarFps,
+            renderPaused = stageOccluded && !isAnimatingActive,
             gazeDragX = state.gazeDragX,
             gazeDragY = state.gazeDragY,
             onGazePointer = viewModel::updateGazePointer,
@@ -445,6 +466,8 @@ fun MurScreen(
             interim = state.subtitleInterim,
             tvMode = state.tvMode,
             isWide = isWide,
+            subtitleSizeScale = state.subtitleSizeScale,
+            accessibleCareMode = state.accessibleCareMode,
             modifier = when {
                 state.tvMode -> Modifier
                     .align(Alignment.BottomCenter)
@@ -655,6 +678,7 @@ fun MurScreen(
         if (!state.tvMode) {
             HologramStage(
                 enabled = holoEnabled,
+                animationsEnabled = state.hologramAnimationsEnabled && !stageOccluded,
                 onOpenPc = { PcWindow.show() },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -763,6 +787,19 @@ fun MurScreen(
             githubUpdateAvailableVersion = (state.githubUpdateState as? com.example.capabilities.updates.GitHubUpdateCheckState.UpdateAvailable)
                 ?.latestVersion
                 ?.takeIf { it != state.dismissedGithubVersion },
+            autonomousManagementEnabled = state.autonomousManagementEnabled,
+            accessibleCareMode = state.accessibleCareMode,
+            powerProfile = state.powerProfile,
+            effectivePowerProfile = state.effectivePowerProfile,
+            speechSpeedScale = state.speechSpeedScale,
+            subtitleSizeScale = state.subtitleSizeScale,
+            resourceStatusText = state.resourceStatusText,
+            onToggleAutonomousManagement = viewModel::setAutonomousManagementEnabled,
+            onToggleAccessibleCareMode = viewModel::setAccessibleCareMode,
+            onSelectPowerProfile = viewModel::setPowerProfile,
+            onSpeechSpeedChange = viewModel::setSpeechSpeedScale,
+            onSubtitleScaleChange = viewModel::setSubtitleSizeScale,
+            onOptimizeResourcesNow = viewModel::optimizeResourcesNow,
             onToggleTvMode = viewModel::toggleTvMode,
             onReset = viewModel::resetSession,
             modifier = Modifier
@@ -777,10 +814,20 @@ fun MurScreen(
             browserController = viewModel.browserController,
             onNavigate = viewModel::navigateBrowser,
             onBack = viewModel::browserBack,
+            onForward = viewModel::browserForward,
             onRefresh = viewModel::browserRefresh,
             onOpenExternal = viewModel::openExternalBrowser,
             onDockToBackground = viewModel::dockBrowserToStudio,
             onHandOverDone = viewModel::finishBrowserHandOver,
+            onNewTab = { viewModel.browserNewTab() },
+            onSelectTab = viewModel::browserSelectTab,
+            onCloseTab = viewModel::browserCloseTab,
+            onToggleDesktopMode = viewModel::browserToggleDesktopMode,
+            onFindInPage = viewModel::browserFindInPage,
+            onFindNext = viewModel::browserFindNext,
+            onClearFind = viewModel::browserClearFind,
+            onClearSiteData = viewModel::browserClearSiteData,
+            onClosePopup = viewModel::browserClosePopup,
             onDismiss = viewModel::closeBrowser,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -890,6 +937,7 @@ fun MurScreen(
             tasks = state.tasks,
             memoryLines = state.memoryLines,
             skills = state.skills,
+            customTools = state.customTools,
             poses = state.poses,
             learnedTraits = state.learnedTraits,
             notificationRules = state.notificationRules,
@@ -899,6 +947,7 @@ fun MurScreen(
             onClearPose = viewModel::clearPose,
             onDeleteTrait = viewModel::deleteLearnedTrait,
             onDeleteNotificationRule = viewModel::deleteNotificationRule,
+            onDeleteCustomTool = viewModel::deleteCustomTool,
             memoryDocs = state.memoryDocs,
             routines = routinesList,
             pendingRoutineDeliveries = pendingRoutines.size,
@@ -959,6 +1008,21 @@ fun MurScreen(
             storageReport = state.storageReport,
             storageCompacting = state.storageCompacting,
             onCompactStorage = viewModel::compactStorage,
+            resourceStatusText = state.resourceStatusText,
+            selfCareHighlights = state.selfCareHighlights,
+            selfCareActions = state.selfCareActions,
+            onRunSelfCareAction = { kind ->
+                viewModel.runSelfCareAction(
+                    kind = kind,
+                    onOpenModelSetup = {
+                        viewModel.setInspectorOpen(false)
+                        panelInitialTab = PanelTab.MODEL
+                        panelTabSeq++
+                        if (!state.panelOpen) viewModel.togglePanel()
+                    },
+                )
+            },
+            onOptimizeResourcesNow = viewModel::optimizeResourcesNow,
             onDismiss = { viewModel.setInspectorOpen(false) },
         )
 
@@ -1391,6 +1455,8 @@ internal fun SubtitlesOverlay(
     interim: Boolean,
     tvMode: Boolean,
     isWide: Boolean,
+    subtitleSizeScale: Float = 1.0f,
+    accessibleCareMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -1400,48 +1466,55 @@ internal fun SubtitlesOverlay(
         modifier = modifier,
     ) {
         val accentColor = if (interim) Aqua else Copper
+        val effectiveScale = subtitleSizeScale.coerceIn(0.90f, 1.45f)
+        val maxSubtitleLines = if (accessibleCareMode) 3 else 2
+        val surfaceBg = if (accessibleCareMode) Color(0xEB091113) else Color(0xC2091113)
         if (tvMode) {
+            val tvFontSize = ((if (isWide) 24f else 19f) * effectiveScale).sp
+            val tvLineHeight = ((if (isWide) 30f else 25f) * effectiveScale).sp
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = Color(0xCC091113),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                color = if (accessibleCareMode) Color(0xEE091113) else Color(0xCC091113),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = if (accessibleCareMode) 0.72f else 0.45f)),
                 modifier = Modifier
-                    .widthIn(max = 680.dp)
+                    .widthIn(max = if (accessibleCareMode) 740.dp else 680.dp)
                     .testTag("subtitles_tv"),
             ) {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.headlineSmall.copy(
-                        fontSize = if (isWide) 24.sp else 19.sp,
-                        lineHeight = if (isWide) 30.sp else 25.sp,
+                        fontSize = tvFontSize,
+                        lineHeight = tvLineHeight,
                         fontStyle = if (interim) FontStyle.Italic else FontStyle.Normal,
                     ),
                     color = if (interim) Bone.copy(alpha = 0.78f) else Bone,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = maxSubtitleLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
                 )
             }
         } else {
+            val fontSize = ((if (isWide) 16f else 14f) * effectiveScale).sp
+            val lineHeight = ((if (isWide) 22f else 19f) * effectiveScale).sp
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xC2091113),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                color = surfaceBg,
+                border = BorderStroke(1.dp, accentColor.copy(alpha = if (accessibleCareMode) 0.72f else 0.45f)),
                 modifier = Modifier
-                    .widthIn(max = if (isWide) 520.dp else 360.dp)
+                    .widthIn(max = if (isWide) 560.dp else if (accessibleCareMode) 390.dp else 360.dp)
                     .testTag("subtitles_overlay"),
             ) {
                 Text(
                     text = text,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = if (isWide) 16.sp else 14.sp,
-                        lineHeight = if (isWide) 22.sp else 19.sp,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
                         fontStyle = if (interim) FontStyle.Italic else FontStyle.Normal,
                     ),
-                    color = if (interim) Bone.copy(alpha = 0.78f) else Bone,
+                    color = if (interim) Bone.copy(alpha = 0.82f) else Bone,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = maxSubtitleLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
