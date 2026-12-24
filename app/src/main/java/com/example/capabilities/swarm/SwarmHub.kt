@@ -1580,6 +1580,20 @@ class SwarmHub(
         } else {
             rawDecision
         }
+        val isDirectUserMessage = text.contains("contacto", ignoreCase = true) ||
+            text.contains("datos", ignoreCase = true) ||
+            text.contains("acceso", ignoreCase = true) ||
+            text.contains("mensaje directo", ignoreCase = true) ||
+            text.contains("humano", ignoreCase = true) ||
+            text.startsWith("/") ||
+            !dialogue.state.value.autoEnabled
+
+        addAlert(
+            kind = SwarmAlertKind.INFO,
+            peerId = record.card.peerId,
+            message = "Mensaje recibido de ${record.publicName}: ${text.take(120)}",
+            notify = isDirectUserMessage,
+        )
         notifyPeerMessage(record, text, safetyLabel, dialogueDecision)
     }
 

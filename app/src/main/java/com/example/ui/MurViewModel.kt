@@ -6576,6 +6576,15 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             is com.example.capabilities.vision.CameraAttentionTrigger.WelcomeBack -> {
+                val swarmSt = swarmHub.state.value
+                val recentInbox = swarmSt.inbox.lastOrNull { System.currentTimeMillis() - it.receivedAtMs < 900_000L }
+                val contactRequestMention = if (recentInbox != null) {
+                    " Por cierto, el MUR de ${recentInbox.peerName} te ha enviado un mensaje o solicitud de contacto: ${recentInbox.text.take(80)}."
+                } else {
+                    ""
+                }
+                val spokenLine = trigger.spokenLine + contactRequestMention
+
                 val updatedMood = MoodEngine.aplicarTurno(
                     anterior = _uiState.value.moodState,
                     texto = "",
@@ -6584,7 +6593,7 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                     porque = "regresó el usuario tras ${trigger.awayMinutes} min",
                 )
                 viewModelScope.launch { store.saveMoodState(updatedMood) }
-                val updatedHistory = (_uiState.value.history + ChatMessage(role = "assistant", content = trigger.spokenLine)).takeLast(16)
+                val updatedHistory = (_uiState.value.history + ChatMessage(role = "assistant", content = spokenLine)).takeLast(16)
                 _uiState.update {
                     it.copy(
                         moodState = updatedMood,
@@ -6594,12 +6603,12 @@ class MurViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (appInForeground && _uiState.value.status == PresenceStatus.IDLE && canSpeakTts(TtsCategory.SYSTEM_ALERT)) {
                     speakReply(
-                        text = trigger.spokenLine,
+                        text = spokenLine,
                         emotion = Emotion.HAPPY,
                         gestures = listOf(com.example.domain.GestureSpec(word = "hola", name = "handup", intensity = 0.78f)),
                     )
                 } else {
-                    showToast(trigger.spokenLine, 3800L)
+                    showToast(spokenLine, 3800L)
                 }
             }
         }
